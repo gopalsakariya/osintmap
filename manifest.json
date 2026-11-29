@@ -1,0 +1,19 @@
+{
+  "name": "Yuddhniti Enterprise OSINT Suite",
+  "short_name": "Yuddhniti",
+  "description": "Enterprise Threat Intelligence, GEOINT Operations, Case Management & OSINT Forensics Platform",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#070A0F",
+  "theme_color": "#070A0F",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%23070A0F'/%3E%3Cpath d='M96 28L154 62V130L96 164L38 130V62L96 28Z' fill='none' stroke='%234F46E5' stroke-width='10'/%3E%3Ccircle cx='96' cy='96' r='26' fill='none' stroke='%2338BDF8' stroke-width='7'/%3E%3Ccircle cx='96' cy='96' r='9' fill='%23EF4444'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

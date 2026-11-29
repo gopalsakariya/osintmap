@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Watchlists &amp; Alerts — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+  <style>
+    .alerts-layout {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .rule-item {
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-card {
+      padding: 13px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--sev-critical);
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-card.is-read {
+      opacity: 0.72;
+      border-left-color: var(--border-strong);
+      background: var(--bg-app);
+    }
+    @media (max-width: 980px) {
+      .alerts-layout { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="page-content">
+    <div class="page-wrap">
+      <div class="page-head">
+        <div>
+          <h1>Watchlists &amp; Automated Alerting</h1>
+          <p>Define persistent monitoring rules automatically evaluated on every 5-minute Cloudflare intelligence refresh.</p>
+        </div>
+        <div class="page-actions">
+          <button id="btn-notify-perm" class="btn">Enable Desktop Alerts</button>
+          <button id="btn-eval-now" class="btn btn-primary">Evaluate Rules Now</button>
+          <button id="btn-mark-all-read" class="btn">Mark All Read</button>
+          <button id="btn-clear-alerts" class="btn btn-danger">Clear Inbox</button>
+        </div>
+      </div>
+
+      <section class="grid-4">
+        <div class="kpi-box">
+          <span class="kpi-label">Active Rules</span>
+          <span id="al-kpi-rules" class="kpi-val">0</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Unread Alerts</span>
+          <span id="al-kpi-unread" class="kpi-val" style="color:var(--sev-critical);">0</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Total Logged Triggers</span>
+          <span id="al-kpi-total" class="kpi-val">0</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Local Snapshot Scanned</span>
+          <span id="al-kpi-scanned" class="kpi-val" style="color:var(--cyan);">0</span>
+        </div>
+      </section>
+
+      <div class="alerts-layout">
+        <!-- LEFT: RULE BUILDER & ACTIVE WATCHLISTS -->
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card">
+            <div class="card-head"><h3 class="card-title">Create Watchlist Rule</h3></div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="form-group">
+                <label>Rule Name</label>
+                <input id="r-name" class="input" placeholder="e.g. Maritime Chokepoints Watch" />
+              </div>
+              <div class="form-group">
+                <label>Keywords (Comma-Separated, Any Match)</label>
+                <input id="r-keywords" class="input" placeholder="missile, drone, vessel, strait, cyber" />
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>Location Filter</label>
+                  <input id="r-loc" class="input" placeholder="e.g. India, Red Sea" />
+                </div>
+                <div class="form-group">
+                  <label>Min Threat Score</label>
+                  <input id="r-threat" type="number" min="0" max="100" value="0" class="input mono" />
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+                <input type="checkbox" id="r-verified" style="accent-color:var(--brand);" />
+                <span>Require Multi-Source Corroboration (Verified Only)</span>
+              </label>
+              <button id="btn-create-rule" class="btn btn-primary">Add Watchlist Rule</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3 class="card-title">Configured Watchlists</h3></div>
+            <div id="rules-list"></div>
+          </div>
+        </div>
+
+        <!-- RIGHT: TRIGGERED ALERT INBOX -->
+        <div class="card">
+          <div class="card-head" style="flex-wrap:wrap;">
+            <h3 class="card-title">Triggered Alert Inbox</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="al-filter-status" class="select" style="width:130px;height:28px;font-size:11.5px;">
+                <option value="all">All Alerts</option>
+                <option value="unread">Unread Only</option>
+                <option value="critical">Critical 75+</option>
+              </select>
+              <select id="al-filter-rule" class="select" style="width:185px;height:28px;font-size:11.5px;">
+                <option value="all">All Rules</option>
+              </select>
+            </div>
+          </div>
+          <div id="alerts-inbox"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/purify.min.js"></script>
+  <script type="module" src="./js/pages/alertsPage.js"></script>
+</body>
+</html>

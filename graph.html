@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Entity Link Graph — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+  <style>
+    .graph-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+    .graph-bar {
+      padding: 10px 16px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 10px;
+    }
+    .graph-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .graph-canvas-wrap {
+      flex: 1; position: relative; min-height: 0;
+      background: radial-gradient(circle at center, #0F172A 0%, #05080F 100%);
+    }
+    #cy-stage { width: 100%; height: 100%; }
+    .graph-legend {
+      position: absolute; bottom: 14px; left: 14px;
+      padding: 8px 12px; border-radius: var(--radius-md);
+      background: var(--bg-glass); border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono); font-size: 10.5px;
+      display: flex; gap: 14px; align-items: center;
+    }
+    .g-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+    .graph-inspector {
+      position: absolute; top: 14px; right: 14px; bottom: 14px; width: 340px; max-width: calc(100% - 28px);
+      background: var(--bg-surface); border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+      display: flex; flex-direction: column; overflow: hidden; z-index: 40;
+    }
+    .insp-head {
+      padding: 11px 13px; border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-elevated); display: flex; align-items: center; justify-content: space-between;
+    }
+    .insp-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .insp-card {
+      padding: 9px 10px; border-radius: var(--radius-sm);
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand);
+    }
+  </style>
+</head>
+<body>
+  <div id="page-content">
+    <div class="graph-shell">
+      <div class="graph-bar">
+        <div class="graph-group">
+          <button id="btn-g-macro" class="btn btn-sm btn-primary">Global Macro Network</button>
+          <button id="btn-g-focus" class="btn btn-sm hidden">Focused Event</button>
+          <select id="g-layout" class="select" style="width:165px;height:28px;font-size:11.5px;">
+            <option value="cose">Force-Directed (COSE)</option>
+            <option value="concentric">Concentric Centrality</option>
+            <option value="circle">Circular Ring</option>
+            <option value="breadthfirst">Hierarchical Tree</option>
+          </select>
+          <select id="g-min-deg" class="select" style="width:140px;height:28px;font-size:11.5px;">
+            <option value="1">Min Links: 1+</option>
+            <option value="2" selected>Min Links: 2+</option>
+            <option value="3">Min Links: 3+</option>
+            <option value="5">Min Links: 5+</option>
+          </select>
+          <input id="g-find" class="input" style="width:180px;height:28px;font-size:12px;" placeholder="Find node in graph..." />
+        </div>
+
+        <div class="graph-group">
+          <span id="g-stats" class="mono muted" style="font-size:11px;">0 Nodes · 0 Edges</span>
+          <button id="btn-g-fit" class="btn btn-sm">Fit View</button>
+          <button id="btn-g-clear" class="btn btn-sm">Clear Selection</button>
+          <button id="btn-g-png" class="btn btn-sm btn-primary">Export PNG</button>
+        </div>
+      </div>
+
+      <div class="graph-canvas-wrap">
+        <div id="cy-stage"></div>
+
+        <div class="graph-legend">
+          <span><i class="g-dot" style="background:#EF4444;"></i>Location / Theater</span>
+          <span><i class="g-dot" style="background:#6366F1;"></i>Actor / Entity</span>
+          <span class="muted">Tip: Click 2 nodes to trace shortest path</span>
+        </div>
+
+        <aside id="g-inspector" class="graph-inspector hidden">
+          <div class="insp-head">
+            <span id="insp-title" class="mono" style="font-size:11.5px;font-weight:700;color:var(--brand);">NODE INSPECTOR</span>
+            <button id="btn-insp-close" class="btn btn-ghost btn-sm">&times;</button>
+          </div>
+          <div id="insp-body" class="insp-body"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/purify.min.js"></script>
+  <script src="./vendor/cytoscape.min.js"></script>
+  <script type="module" src="./js/pages/graphPage.js"></script>
+</body>
+</html>

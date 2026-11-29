@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Case Management — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+  <style>
+    .cases-grid {
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .case-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .case-row {
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .case-row:hover { border-color: var(--border-strong); }
+    .case-row.active { background: var(--brand-dim); border-color: var(--border-focus); }
+
+    .workspace-stack { display: flex; flex-direction: column; gap: 16px; }
+    .meta-edit-grid { display: grid; grid-template-columns: 1fr 120px 140px 160px; gap: 10px; }
+    .evidence-item {
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .ioc-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+    .ioc-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 4px 9px; border-radius: 5px;
+      background: var(--bg-app); border: 1px solid var(--border-strong);
+      font-family: var(--font-mono); font-size: 11px;
+    }
+    .ioc-chip button { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 13px; padding: 0; }
+    .ioc-chip button:hover { color: var(--sev-critical); }
+
+    .note-item {
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand);
+      margin-bottom: 8px;
+    }
+
+    @media (max-width: 980px) {
+      .cases-grid { grid-template-columns: 1fr; }
+      .meta-edit-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="page-content">
+    <div class="page-wrap">
+      <div class="page-head no-print">
+        <div>
+          <h1>Investigation Case Management</h1>
+          <p>Organize pinned OSINT transmissions, IOC artifacts, and analyst assessments into exportable executive briefings.</p>
+        </div>
+        <div class="page-actions">
+          <button id="btn-new-case" class="btn btn-primary">+ New Investigation</button>
+        </div>
+      </div>
+
+      <div class="cases-grid">
+        <!-- LEFT: CASEFILE DIRECTORY -->
+        <aside class="card no-print">
+          <div class="card-head">
+            <h3 class="card-title">Casefiles (<span id="cases-total">0</span>)</h3>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
+            <input id="case-search" class="input" placeholder="Search cases..." />
+            <select id="case-status-filter" class="select" style="width:110px;">
+              <option value="ALL">All</option>
+              <option value="ACTIVE">Active</option>
+              <option value="REVIEW">Review</option>
+              <option value="CLOSED">Closed</option>
+            </select>
+          </div>
+          <div id="case-list" class="case-list"></div>
+        </aside>
+
+        <!-- RIGHT: ACTIVE CASEFILE WORKSPACE -->
+        <section id="case-workspace" class="workspace-stack">
+          <div class="card empty-box">Select an investigation casefile or click "+ New Investigation" to begin.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- CREATE CASE MODAL (Inside #page-content so bootEnterprisePage preserves it) -->
+    <div id="new-case-modal" class="modal-overlay hidden no-print">
+      <div class="modal-box">
+        <div class="modal-head">
+          <span>Create Investigation Casefile</span>
+          <button id="nc-close" class="btn btn-ghost btn-sm">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label>Investigation Title</label>
+            <input id="nc-title" class="input" placeholder="e.g. Red Sea Maritime Escalation Assessment" />
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label>Priority</label>
+              <select id="nc-priority" class="select">
+                <option value="P1">P1 — Critical</option>
+                <option value="P2" selected>P2 — High</option>
+                <option value="P3">P3 — Routine</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Lead Analyst</label>
+              <input id="nc-lead" class="input" value="Lead Analyst" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Initial Briefing / Scope</label>
+            <textarea id="nc-summary" class="textarea" placeholder="Objectives, region of interest, key threat actors..."></textarea>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button id="nc-cancel" class="btn">Cancel</button>
+          <button id="nc-submit" class="btn btn-primary">Create Casefile</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/purify.min.js"></script>
+  <script type="module" src="./js/pages/casesPage.js"></script>
+</body>
+</html>

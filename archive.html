@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>D1 Historical Vault — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+  <style>
+    .vault-bar { display: flex; gap: 10px; flex-wrap: wrap; }
+    .hist-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+    .vault-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+    .vault-card {
+      padding: 15px; border-radius: var(--radius-md);
+      background: var(--bg-card); border: 1px solid var(--border-subtle);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .vault-card:hover { border-color: var(--border-focus); }
+    .vault-title { font-size: 14px; font-weight: 700; color: var(--text-primary); text-decoration: none; line-height: 1.38; }
+    .vault-title:hover { color: #A5B4FC; }
+  </style>
+</head>
+<body>
+  <div id="page-content">
+    <div class="page-wrap">
+      <div class="page-head">
+        <div>
+          <h1>Cloudflare D1 Historical Intelligence Vault</h1>
+          <p>Query persisted historical intelligence transmissions directly from your Cloudflare Worker D1 archive.</p>
+        </div>
+        <div class="page-actions">
+          <button id="btn-v-csv" class="btn">Export CSV</button>
+          <button id="btn-v-json" class="btn">Export JSON</button>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="vault-bar">
+          <input id="v-input" class="input" style="flex:1;min-width:220px;" placeholder="Enter keyword, region, actor, or publisher (min 2 chars)..." />
+          <select id="v-limit" class="select" style="width:140px;">
+            <option value="50">50 Records</option>
+            <option value="100" selected>100 Records</option>
+            <option value="250">250 Records</option>
+          </select>
+          <button id="btn-v-search" class="btn btn-primary">Query D1 Vault</button>
+        </div>
+        <div id="v-history" class="hist-chips"></div>
+      </section>
+
+      <div id="v-status" class="mono muted" style="font-size:11.5px;">Ready — enter a query to search Cloudflare D1 historical records.</div>
+      <section id="v-results" class="vault-grid"></section>
+    </div>
+  </div>
+
+  <script src="./vendor/purify.min.js"></script>
+  <script type="module" src="./js/pages/archivePage.js"></script>
+</body>
+</html>

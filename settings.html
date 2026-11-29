@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>System &amp; Local DB — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+</head>
+<body>
+  <div id="page-content">
+    <div class="page-wrap">
+      <div class="page-head">
+        <div>
+          <h1>System Administration, Local Engines &amp; Optional APIs</h1>
+          <p>Manage your Cloudflare sync schedule, precision geocoding, multi-domain correlators, optional free API keys, and workspace backups.</p>
+        </div>
+      </div>
+
+      <section class="grid-4">
+        <div class="kpi-box">
+          <span class="kpi-label">Local DB Records</span>
+          <span id="set-db-count" class="kpi-val">0</span>
+          <span id="set-db-size" class="kpi-sub">0 KB cached</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Precision City Pins</span>
+          <span id="set-exact-pins" class="kpi-val" style="color:var(--sev-low);">0</span>
+          <span id="set-geo-cache" class="kpi-sub">0 API places cached</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Last Auto-Replace</span>
+          <span id="set-db-time" class="kpi-val" style="font-size:18px;">Pending</span>
+          <span id="set-webgpu" class="kpi-sub">Checking WebGPU...</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Cases / Rules / Compound</span>
+          <span id="set-ops-count" class="kpi-val" style="color:var(--cyan);">0 / 0 / 0</span>
+          <span class="kpi-sub">Active workspace entities</span>
+        </div>
+      </section>
+
+      <section class="grid-2">
+        <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+          <h3 class="card-title">Cloudflare API &amp; Local Analysis Engines</h3>
+          <div class="form-group">
+            <label for="s-worker">Cloudflare Aggregator Worker URL</label>
+            <input id="s-worker" class="input mono" type="url" />
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="s-interval">Auto-Refresh &amp; Purge (Minutes)</label>
+              <input id="s-interval" class="input mono" type="number" min="1" max="60" />
+            </div>
+            <div class="form-group">
+              <label for="s-theme">Interface Theme</label>
+              <select id="s-theme" class="select">
+                <option value="dark">Obsidian Dark (Default)</option>
+                <option value="light">Enterprise Light</option>
+              </select>
+            </div>
+          </div>
+
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-autosync" style="accent-color:var(--brand);" />
+            <span>Automatically download fresh Cloudflare snapshot &amp; purge old data on schedule</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-local-analysis" style="accent-color:var(--brand);" />
+            <span>Enable local compromise NLP, threat scoring, WRI plants, cable &amp; KEV enrichment</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-live-geo" style="accent-color:var(--brand);" />
+            <span>Enable Tier-3 free live geocoding (Open-Meteo + Photon) for small towns/landmarks</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-compound" style="accent-color:var(--brand);" />
+            <span>Enable multi-domain compound correlation (IODA v2 blackouts + USGS seismic)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-audio" style="accent-color:var(--brand);" />
+            <span>Enable acoustic alert tone on geofence breach</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="s-notify" style="accent-color:var(--brand);" />
+            <span>Enable browser desktop notifications for Watchlist Alert matches</span>
+          </label>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <button id="btn-s-save" class="btn btn-primary">Save Settings &amp; Sync Now</button>
+            <button id="btn-s-purge" class="btn">Purge Old Local DB</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card" style="display:flex;flex-direction:column;gap:11px;">
+            <h3 class="card-title">Optional Free API Integrations (Stored Locally Only)</h3>
+            <div class="form-group">
+              <label for="s-firms">NASA FIRMS WMS Map Key</label>
+              <input id="s-firms" class="input mono" placeholder="NASA FIRMS key for 24h thermal overlay" />
+            </div>
+            <div class="form-group">
+              <label for="s-reliefweb">UN ReliefWeb v2 AppName (Free Registration)</label>
+              <input id="s-reliefweb" class="input mono" placeholder="e.g. yuddhniti-osint-app" />
+            </div>
+            <div class="form-group">
+              <label for="s-abusech">abuse.ch ThreatFox / URLhaus Auth-Key (Free)</label>
+              <input id="s-abusech" class="input mono" type="password" placeholder="Optional community Auth-Key" />
+            </div>
+            <div class="form-group">
+              <label for="s-proxy">Optional CORS Pass-Through Proxy URL (For OpenSky / ThreatFox)</label>
+              <input id="s-proxy" class="input mono" placeholder="e.g. https://your-worker.workers.dev/proxy?url={url}" />
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+            <h3 class="card-title">Workspace Backup, Restore &amp; Reset</h3>
+            <p class="muted" style="margin:0;font-size:12px;">
+              Export all Investigation Casefiles, IOCs, Watchlist Rules, Alerts, and System Settings into a portable JSON file.
+            </p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btn-s-export" class="btn btn-primary">Download Workspace Backup (.json)</button>
+              <label class="btn" for="s-import-file" style="cursor:pointer;">Restore From Backup (.json)</label>
+              <input id="s-import-file" type="file" accept=".json,application/json" class="hidden" />
+            </div>
+            <hr style="border:none;border-top:1px solid var(--border-subtle);width:100%;" />
+            <div>
+              <button id="btn-s-reset" class="btn btn-danger">Factory Reset Workspace &amp; Clear All Local Storage</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="./vendor/purify.min.js"></script>
+  <script type="module" src="./js/pages/settingsPage.js"></script>
+</body>
+</html>
