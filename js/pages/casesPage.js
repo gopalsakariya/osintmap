@@ -1,6 +1,7 @@
 import { getCases, saveCases, createCase } from '../core/db.js';
 import {
   bootEnterprisePage,
+  normalizeWorkerUrl,
   escapeHTML,
   stripHTML,
   threatMeta,
@@ -92,7 +93,7 @@ function renderWorkspace() {
           <span class="mono muted" style="font-size:11px;margin-left:10px;">Updated ${new Date(c.updatedAt).toLocaleString()}</span>
         </div>
         <div class="page-actions no-print">
-          <button id="btn-case-ai-brief" class="btn btn-sm" title="Generate Executive Summary locally via Transformers.js">AI Auto-Brief</button>
+          <button id="btn-case-ai-brief" class="btn btn-sm" title="Generate Executive Brief via Gemini / Cloudflare Workers AI (with offline fallback)">AI Auto-Brief</button>
           <button id="btn-case-print" class="btn btn-sm btn-primary">Print / Save PDF Report</button>
           <button id="btn-case-stix" class="btn btn-sm">Export STIX 2.1</button>
           <button id="btn-case-json" class="btn btn-sm">Export JSON</button>
@@ -129,7 +130,7 @@ function renderWorkspace() {
 
       <div class="form-group" style="margin-top:12px;">
         <label>Executive Assessment &amp; Summary</label>
-        <textarea id="edit-summary" class="textarea" placeholder="Write analytical findings, key judgments, or click AI Auto-Brief to synthesize from pinned evidence...">${escapeHTML(c.summary || '')}</textarea>
+        <textarea id="edit-summary" class="textarea" style="min-height:140px;" placeholder="Write analytical findings, key judgments, or click AI Auto-Brief to synthesize from pinned evidence...">${escapeHTML(c.summary || '')}</textarea>
       </div>
 
       <div class="no-print" style="margin-top:10px;display:flex;justify-content:flex-end;">
@@ -221,25 +222,46 @@ function renderWorkspace() {
     </div>
   `;
 
-  // Bind Workspace Actions
+  // Priority 1: Instant Worker /ai-brief (Gemini 4 Hydrogen -> Gemini 3.5 Flash-Lite -> CF Workers AI)
+  // Priority 2: Automatic Local Browser Fallback if Worker AI is offline
   host.querySelector('#btn-case-ai-brief')?.addEventListener('click', async (ev) => {
-    const corpus = [
-      ...c.items.map((x) => `${x.title}. ${stripHTML(x.desc || '').slice(0, 260)}`),
-      ...c.notes.map((n) => n.text)
-    ].join('\n');
-    if (corpus.trim().length < 60) {
-      return toast('Pin at least 1–2 intel reports or notes before generating an AI brief', 'err');
+    if (!c.items.length && !c.notes.length) {
+      return toast('Pin at least 1 intel report or log a note first', 'err');
     }
     const btn = ev.currentTarget;
     btn.disabled = true;
+    btn.textContent = 'Synthesizing (AI)...';
+
     try {
-      const summary = await generateNeuralSummary(corpus, (msg) => { btn.textContent = msg.slice(0, 24); });
-      if (summary) {
-        updateActiveCase((item) => { item.summary = summary; });
-        toast('Local neural AI brief synthesized & saved', 'ok');
+      const workerBriefUrl = `${normalizeWorkerUrl()}ai-brief`;
+      const res = await fetch(workerBriefUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: c.title, items: c.items, notes: c.notes })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.summary) {
+          updateActiveCase((item) => { item.summary = data.summary; });
+          toast(`Executive brief generated via ${data.provider || 'Worker AI'}`, 'ok');
+          return;
+        }
       }
-    } catch (err) {
-      toast(`AI Brief failed: ${err.message}`, 'err');
+      throw new Error('Worker AI brief unavailable — falling back to local model');
+    } catch {
+      try {
+        const corpus = [
+          ...c.items.map((x) => `${x.title}. ${stripHTML(x.desc || '').slice(0, 260)}`),
+          ...c.notes.map((n) => n.text)
+        ].join('\n');
+        const summary = await generateNeuralSummary(corpus, (msg) => { btn.textContent = msg.slice(0, 22); });
+        if (summary) {
+          updateActiveCase((item) => { item.summary = summary; });
+          toast('Executive brief generated via local offline engine', 'ok');
+        }
+      } catch (err2) {
+        toast(`AI Brief failed: ${err2.message}`, 'err');
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = 'AI Auto-Brief';
@@ -330,15 +352,15 @@ async function init() {
   activeCaseId = (paramId && cases.some((c) => c.id === paramId)) ? paramId : (cases[0]?.id || null);
 
   const modal = document.getElementById('new-case-modal');
-  const openModal = () => { modal.classList.remove('hidden'); document.getElementById('nc-title').focus(); };
-  const closeModal = () => modal.classList.add('hidden');
+  const openModal = () => { modal?.classList.remove('hidden'); document.getElementById('nc-title')?.focus(); };
+  const closeModal = () => modal?.classList.add('hidden');
 
-  document.getElementById('btn-new-case').addEventListener('click', openModal);
-  document.getElementById('nc-close').addEventListener('click', closeModal);
-  document.getElementById('nc-cancel').addEventListener('click', closeModal);
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  document.getElementById('btn-new-case')?.addEventListener('click', openModal);
+  document.getElementById('nc-close')?.addEventListener('click', closeModal);
+  document.getElementById('nc-cancel')?.addEventListener('click', closeModal);
+  modal?.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
-  document.getElementById('nc-submit').addEventListener('click', () => {
+  document.getElementById('nc-submit')?.addEventListener('click', () => {
     const title = document.getElementById('nc-title').value.trim();
     if (!title) return toast('Enter an investigation title', 'err');
     const created = createCase({
@@ -357,8 +379,8 @@ async function init() {
     toast(`Created casefile ${created.id}`, 'ok');
   });
 
-  document.getElementById('case-search').addEventListener('input', renderCaseList);
-  document.getElementById('case-status-filter').addEventListener('change', renderCaseList);
+  document.getElementById('case-search')?.addEventListener('input', renderCaseList);
+  document.getElementById('case-status-filter')?.addEventListener('change', renderCaseList);
 
   renderCaseList();
   renderWorkspace();

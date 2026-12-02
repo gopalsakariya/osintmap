@@ -1,10 +1,9 @@
 /* ==========================================================================
-   YUDDHNITI LOCAL OSINT INTELLIGENCE, INFRASTRUCTURE & COMPOUND CORRELATOR (v3)
-   - Safe HTML Entity Decoding (Fixes Ukraine&#8217;s everywhere)
-   - Local compromise.js NER (People, Organizations, Places)
-   - Spatial Grid Proximity: WRI Power Plants + TeleGeography Cable Landings
-   - CISA KEV Actively Exploited CVE Matcher
-   - Multi-Source Corroboration + Live IODA Outage & USGS Seismic Correlation
+   YUDDHNITI HYBRID INTELLIGENCE ANALYZER (v4 — WORKER AI TRUST + LOCAL ENRICH)
+   - Preserves Worker AI Pinpoint Coordinates, Scores, Entities & Clusters
+   - Runs Local Compromise NLP + 171k Gazetteer on Older Non-AI Legacy Records
+   - Adds Local Spatial Proximity: WRI Power Plants, Submarine Cable Landings
+     & CISA KEV Exploited CVEs + Multi-Domain IODA / USGS Correlation
    ========================================================================== */
 
 import { ensureGazetteerLoaded, resolvePrecisionLocation, haversineKm } from './geocoder.js';
@@ -19,12 +18,10 @@ import {
 let nlpLoadPromise = null;
 let decodeTextarea = null;
 
-// Spatial grid indexes for O(1) proximity lookup across 3,000+ intel events
 let powerPlantGrid = null;
 let cableLandingGrid = null;
 let kevIndex = null;
 
-// --- 1. Safe HTML Entity Decoder (Fixes &#8217;, &#x2019;, &amp;, &quot;) ---
 export function decodeHTMLEntities(input = '') {
   if (!input || typeof input !== 'string') return '';
   if (!input.includes('&')) return input;
@@ -39,7 +36,6 @@ export function decodeHTMLEntities(input = '') {
   return str;
 }
 
-// --- 2. Auto-Load Local vendor/compromise.min.js ---
 export function ensureCompromiseLoaded() {
   if (window.nlp) return Promise.resolve(window.nlp);
   if (nlpLoadPromise) return nlpLoadPromise;
@@ -55,7 +51,6 @@ export function ensureCompromiseLoaded() {
   return nlpLoadPromise;
 }
 
-// --- Strategic Chokepoints & Fallback Critical Facilities ---
 const STRATEGIC_CORRIDORS = [
   { name: 'Strait of Hormuz', lat: 26.5667, lng: 56.2500, radiusKm: 260 },
   { name: 'Bab el-Mandeb / Red Sea Corridor', lat: 12.6000, lng: 43.3333, radiusKm: 320 },
@@ -77,7 +72,6 @@ const FALLBACK_FACILITIES = [
   { n: 'Mundra & Kandla Port Complex', f: 'Maritime', mw: 0, lat: 22.7400, lng: 69.7000 }
 ];
 
-// --- Spatial Grid Builder (2-degree cells for near-instant proximity checks) ---
 function buildGrid(points) {
   const grid = new Map();
   for (const pt of points) {
@@ -103,10 +97,7 @@ function findNearestInGrid(grid, lat, lng, maxKm) {
       if (!cell) continue;
       for (const pt of cell) {
         const d = haversineKm(lat, lng, pt.lat, pt.lng);
-        if (d <= bestDist) {
-          bestDist = d;
-          best = pt;
-        }
+        if (d <= bestDist) { bestDist = d; best = pt; }
       }
     }
   }
@@ -116,30 +107,22 @@ function findNearestInGrid(grid, lat, lng, maxKm) {
 async function ensureStaticEnrichmentIndexes() {
   if (!powerPlantGrid) {
     const rawPlants = await loadPowerPlants();
-    const list = rawPlants.length ? rawPlants : FALLBACK_FACILITIES;
-    powerPlantGrid = buildGrid(list);
+    powerPlantGrid = buildGrid(rawPlants.length ? rawPlants : FALLBACK_FACILITIES);
   }
   if (!cableLandingGrid) {
     const lp = await loadLandingPoints();
     const pts = (lp?.features || [])
       .filter((f) => f.geometry?.type === 'Point' && Array.isArray(f.geometry.coordinates))
-      .map((f) => ({
-        n: f.properties?.name || 'Submarine Cable Landing Station',
-        lat: f.geometry.coordinates[1],
-        lng: f.geometry.coordinates[0]
-      }));
+      .map((f) => ({ n: f.properties?.name || 'Submarine Cable Landing Station', lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] }));
     cableLandingGrid = buildGrid(pts);
   }
   if (!kevIndex) {
     const kev = await loadCisaKev();
     kevIndex = new Map();
-    (kev?.vulnerabilities || []).forEach((v) => {
-      if (v.cveID) kevIndex.set(v.cveID.toUpperCase(), v);
-    });
+    (kev?.vulnerabilities || []).forEach((v) => { if (v.cveID) kevIndex.set(v.cveID.toUpperCase(), v); });
   }
 }
 
-// --- Threat, Sentiment & Category Lexicons ---
 const THREAT_WEIGHTS = [
   { rx: /\b(nuclear|ballistic|hypersonic|icbm|chemical weapon|radiological)\b/i, w: 42 },
   { rx: /\b(airstrike|missile|rocket|drone strike|artillery|bombing|shelling|invad\w+|warfare)\b/i, w: 32 },
@@ -155,7 +138,7 @@ const NEG_WORDS = /\b(kill\w*|dead|death\w*|attack\w*|war|strike\w*|bomb\w*|cras
 const POS_WORDS = /\b(peace|ceasefire|treaty|agreement|rescue\w*|aid|recover\w*|accord|truce|released|safe|stabiliz\w*|talks|summit|cooperat\w*)\b/gi;
 
 const CATEGORY_RULES = [
-  { key: 'CONFLICT', rx: /\b(war|missile|drone|airstrike|army|military|troops|forces|attack|clash|shelling|idf|hamas|nato|rebel|militant|weapon|starlink.*attack)\b/i },
+  { key: 'CONFLICT', rx: /\b(war|missile|drone|airstrike|army|military|troops|forces|attack|clash|shelling|idf|hamas|nato|rebel|militant|weapon)\b/i },
   { key: 'CYBER', rx: /\b(cyber|hack\w*|ransomware|malware|breach|phishing|ddos|vulnerability|cve-|zero-day|outage|blackout)\b/i },
   { key: 'MARITIME', rx: /\b(ship|vessel|tanker|navy|maritime|port|strait|red sea|cargo|submarine|piracy|cable)\b/i },
   { key: 'DISASTER', rx: /\b(earthquake|magnitude|aftershock|tsunami|flood|cyclone|wildfire|fire|landslide|storm|volcano|accident|crash|highway)\b/i },
@@ -169,38 +152,28 @@ const SENSATIONAL_RX = /\b(shocking|unbelievable|explosive secret|you won't beli
 function computeLocalThreatAndSentiment(title, plainDesc, kevMatches = []) {
   const full = `${title}. ${plainDesc.slice(0, 350)}`;
   let score = 20;
-
-  for (const r of THREAT_WEIGHTS) {
-    if (r.rx.test(full)) score += r.w;
-  }
+  for (const r of THREAT_WEIGHTS) if (r.rx.test(full)) score += r.w;
   if (kevMatches.length) score += 26;
-
   const killMatch = full.match(/\b(\d{1,4})\s+(?:people\s+)?(?:killed|dead|slain|fatalities)\b/i);
   if (killMatch) score += Math.min(20, Math.ceil(Number(killMatch[1]) * 1.5));
-
   const magMatch = full.match(/\b([5-9]\.\d)\s*(?:magnitude|m\b)/i);
   if (magMatch) score += Math.round((parseFloat(magMatch[1]) - 4) * 10);
-
   score = Math.max(10, Math.min(98, Math.round(score)));
 
   const neg = (full.match(NEG_WORDS) || []).length;
   const pos = (full.match(POS_WORDS) || []).length;
   const sentiment = Math.max(-10, Math.min(10, Math.round((pos - neg) * 1.6)));
-
   const vectorStatus = score >= 78 ? 'CRITICAL ESCALATION'
     : score >= 62 ? 'HIGH VOLATILITY'
       : score >= 45 ? 'ELEVATED WATCH'
         : pos > neg ? 'DE-ESCALATING' : 'NOMINAL';
-
   return { score, sentiment, vectorStatus, localComputed: true };
 }
 
 function classifyCategory(title, plainDesc, existingLabel, kevMatches) {
   if (kevMatches.length) return 'CYBER';
   const text = `${title} ${plainDesc.slice(0, 200)}`;
-  for (const r of CATEGORY_RULES) {
-    if (r.rx.test(text)) return r.key;
-  }
+  for (const r of CATEGORY_RULES) if (r.rx.test(text)) return r.key;
   return existingLabel && existingLabel !== 'GENERAL' ? existingLabel : 'GENERAL';
 }
 
@@ -213,10 +186,6 @@ function computeCredibility(source, title, existingCred) {
     score -= 18;
     flags.push('Sensationalist Framing');
   }
-  if (/blog|rumor|unconfirmed|telegram/i.test(source)) {
-    score -= 16;
-    flags.push('Unverified Channel');
-  }
   return { score: Math.max(30, Math.min(100, score)), flags };
 }
 
@@ -225,8 +194,7 @@ function checkStrategicProximity(lat, lng, precision, existingInfra, existingGeo
   let geopolitics = existingGeo || null;
   let cable_landing = null;
 
-  // Only match facility-level proximity when coordinates are city/exact (avoid generic country centroids)
-  const isPrecise = precision === 'CITY_EXACT' || precision?.startsWith('API_');
+  const isPrecise = precision === 'CITY_EXACT' || precision?.startsWith('API_') || precision?.startsWith('AI_');
 
   if (!critical_infra && isPrecise) {
     const nearestPlant = findNearestInGrid(powerPlantGrid, lat, lng, 55);
@@ -240,18 +208,13 @@ function checkStrategicProximity(lat, lng, precision, existingInfra, existingGeo
 
   if (isPrecise) {
     const nearestCable = findNearestInGrid(cableLandingGrid, lat, lng, 40);
-    if (nearestCable) {
-      cable_landing = { name: nearestCable.n, proximityKm: nearestCable.proximityKm };
-    }
+    if (nearestCable) cable_landing = { name: nearestCable.n, proximityKm: nearestCable.proximityKm };
   }
 
   if (!geopolitics) {
     for (const cor of STRATEGIC_CORRIDORS) {
       const km = haversineKm(lat, lng, cor.lat, cor.lng);
-      if (km <= cor.radiusKm) {
-        geopolitics = { corridorName: cor.name, proximityKm: Math.round(km) };
-        break;
-      }
+      if (km <= cor.radiusKm) { geopolitics = { corridorName: cor.name, proximityKm: Math.round(km) }; break; }
     }
   }
 
@@ -282,7 +245,6 @@ function matchCisaKev(text) {
   return matches;
 }
 
-// --- Cross-Source Multi-Publisher Corroboration ---
 const STOPWORDS = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'have', 'been', 'will', 'into', 'over', 'after', 'says', 'said', 'report', 'reports', 'amid', 'near', 'about', 'their', 'what', 'when', 'were']);
 
 function headlineTokens(title) {
@@ -306,9 +268,14 @@ function runLocalCorroboration(items) {
       if (a.source === b.source) continue;
       if (Math.abs(a.time - b.time) > 86400000) continue;
 
+      if (a.cluster_key && b.cluster_key && a.cluster_key === b.cluster_key) {
+        a.corroborated = true;
+        b.corroborated = true;
+        continue;
+      }
+
       const setB = tokenSets[j];
       if (setB.size < 3) continue;
-
       let inter = 0;
       setA.forEach((w) => { if (setB.has(w)) inter++; });
       const union = setA.size + setB.size - inter;
@@ -320,7 +287,6 @@ function runLocalCorroboration(items) {
   }
 }
 
-// --- Full Pipeline Entry ---
 export async function analyzeAndEnrichBatch(rawList, { runLocalAnalysis = true } = {}) {
   const [nlpFn] = await Promise.all([
     ensureCompromiseLoaded(),
@@ -342,83 +308,112 @@ export async function analyzeAndEnrichBatch(rawList, { runLocalAnalysis = true }
 
     const time = Number(raw.time) || Date.now();
     const d = new Date(time);
-    const rawCatLabel = (raw?.cat?.c || 'icon-general').replace(/^icon-/i, '').toUpperCase() || 'GENERAL';
-
-    // Local NLP Named Entity Extraction
-    const nlpPeopleSet = new Set();
-    const nlpPlaces = [];
-    const extractedEntities = new Map();
-
-    if (Array.isArray(raw.entities)) {
-      raw.entities.forEach((e) => {
-        if (e?.n) {
-          const cleanName = decodeHTMLEntities(String(e.n)).trim();
-          if (cleanName.length > 2) extractedEntities.set(cleanName.toLowerCase(), { n: cleanName, t: 'ENTITY' });
-        }
-      });
-    }
-
-    if (nlpFn && i < 450) {
-      try {
-        const doc = nlpFn(title);
-        doc.people().out('array').forEach((p) => {
-          const clean = p.replace(/[’']s$/i, '').trim();
-          if (clean.length > 2) {
-            nlpPeopleSet.add(clean.toLowerCase());
-            clean.split(/\s+/).forEach((tok) => { if (tok.length > 2) nlpPeopleSet.add(tok.toLowerCase()); });
-            extractedEntities.set(clean.toLowerCase(), { n: clean, t: 'PERSON' });
-          }
-        });
-        doc.organizations().out('array').forEach((o) => {
-          const clean = o.replace(/[’']s$/i, '').trim();
-          if (clean.length > 2) extractedEntities.set(clean.toLowerCase(), { n: clean, t: 'ORG' });
-        });
-        doc.places().out('array').forEach((pl) => {
-          const clean = pl.replace(/[’']s$/i, '').trim();
-          if (clean.length > 2) nlpPlaces.push(clean);
-        });
-      } catch {}
-    }
-
-    // 3-Tier Precision Geocoder
-    const cleanRawLoc = {
-      n: decodeHTMLEntities(String(raw?.loc?.n || '')).trim(),
-      lat: Number(raw?.loc?.lat),
-      lng: Number(raw?.loc?.lng)
-    };
-
-    const geo = resolvePrecisionLocation(
-      { title, source, loc: cleanRawLoc },
-      { nlpPeopleSet, nlpPlaces, plainDesc }
-    );
-
     const id = String(raw.id ?? `${time}-${i}`);
-    if (geo.needsLiveLookup && liveQueue.length < 35) {
-      liveQueue.push({ id, query: geo.needsLiveLookup });
+    const rawCatLabel = (raw?.cat?.c || 'icon-general').replace(/^icon-/i, '').toUpperCase() || 'GENERAL';
+    const kevMatches = matchCisaKev(`${title} ${plainDesc}`);
+
+    // FAST PATH: Trust Worker v3.0 AI-analyzed & pinpoint-geocoded records directly!
+    const hasWorkerAI = Boolean(raw.ai_analyzed && raw.loc && Number.isFinite(Number(raw.loc.lat)) && Number.isFinite(Number(raw.loc.lng)));
+    const hasWorkerPin = hasWorkerAI && (raw.geoPrecision === 'AI_PINPOINT' || raw.geoPrecision === 'AI_PHOTON' || raw.geoPrecision === 'AI_SHEET');
+
+    let loc;
+    let geoPrecision;
+    let entities = [];
+    let threat_analysis;
+    let catLabel;
+
+    if (hasWorkerAI) {
+      // Preserve AI-extracted entities cleanly
+      entities = Array.isArray(raw.entities)
+        ? raw.entities.filter((e) => e?.n).map((e) => ({ ...e, n: decodeHTMLEntities(String(e.n)).trim() })).slice(0, 12)
+        : [];
+
+      if (hasWorkerPin) {
+        loc = { n: decodeHTMLEntities(String(raw.loc.n || 'Global')).trim(), lat: Number(raw.loc.lat), lng: Number(raw.loc.lng), cc: raw.loc.cc || '' };
+        geoPrecision = raw.geoPrecision;
+      } else {
+        // AI ran but didn't pinpoint (e.g., quota/budget) -> refine locally with 171k gazetteer
+        const geo = resolvePrecisionLocation(
+          { title, source, loc: { n: decodeHTMLEntities(String(raw.loc.n || '')).trim(), lat: Number(raw.loc.lat), lng: Number(raw.loc.lng) } },
+          { nlpPeopleSet: new Set(), nlpPlaces: [], plainDesc }
+        );
+        loc = geo.loc;
+        geoPrecision = geo.precision;
+        if (geo.needsLiveLookup && liveQueue.length < 25) liveQueue.push({ id, query: geo.needsLiveLookup });
+      }
+
+      threat_analysis = raw.threat_analysis
+        ? { ...raw.threat_analysis, score: Math.min(98, Number(raw.threat_analysis.score || 30) + (kevMatches.length ? 15 : 0)) }
+        : computeLocalThreatAndSentiment(title, plainDesc, kevMatches);
+
+      catLabel = kevMatches.length ? 'CYBER' : rawCatLabel;
+    } else {
+      // LEGACY / FALLBACK PATH: Full local compromise.js NER + 171k Gazetteer + Local Scoring
+      const nlpPeopleSet = new Set();
+      const nlpPlaces = [];
+      const extractedEntities = new Map();
+
+      if (Array.isArray(raw.entities)) {
+        raw.entities.forEach((e) => {
+          if (e?.n) {
+            const cleanName = decodeHTMLEntities(String(e.n)).trim();
+            if (cleanName.length > 2) extractedEntities.set(cleanName.toLowerCase(), { n: cleanName, t: 'ENTITY' });
+          }
+        });
+      }
+
+      if (nlpFn && i < 450) {
+        try {
+          const doc = nlpFn(title);
+          doc.people().out('array').forEach((p) => {
+            const clean = p.replace(/[’']s$/i, '').trim();
+            if (clean.length > 2) {
+              nlpPeopleSet.add(clean.toLowerCase());
+              clean.split(/\s+/).forEach((tok) => { if (tok.length > 2) nlpPeopleSet.add(tok.toLowerCase()); });
+              extractedEntities.set(clean.toLowerCase(), { n: clean, t: 'PERSON' });
+            }
+          });
+          doc.organizations().out('array').forEach((o) => {
+            const clean = o.replace(/[’']s$/i, '').trim();
+            if (clean.length > 2) extractedEntities.set(clean.toLowerCase(), { n: clean, t: 'ORG' });
+          });
+          doc.places().out('array').forEach((pl) => {
+            const clean = pl.replace(/[’']s$/i, '').trim();
+            if (clean.length > 2) nlpPlaces.push(clean);
+          });
+        } catch {}
+      }
+
+      const geo = resolvePrecisionLocation(
+        { title, source, loc: { n: decodeHTMLEntities(String(raw?.loc?.n || '')).trim(), lat: Number(raw?.loc?.lat), lng: Number(raw?.loc?.lng) } },
+        { nlpPeopleSet, nlpPlaces, plainDesc }
+      );
+      loc = geo.loc;
+      geoPrecision = geo.precision;
+      if (geo.needsLiveLookup && liveQueue.length < 30) liveQueue.push({ id, query: geo.needsLiveLookup });
+
+      const localThreat = computeLocalThreatAndSentiment(title, plainDesc, kevMatches);
+      const workerThreat = raw.threat_analysis;
+      threat_analysis = runLocalAnalysis
+        ? (workerThreat && typeof workerThreat.score === 'number'
+          ? {
+              score: Math.min(98, Math.round(workerThreat.score * 0.45 + localThreat.score * 0.55) + (kevMatches.length ? 12 : 0)),
+              sentiment: typeof workerThreat.sentiment === 'number' ? workerThreat.sentiment : localThreat.sentiment,
+              vectorStatus: localThreat.score >= 75 ? localThreat.vectorStatus : (workerThreat.vectorStatus || localThreat.vectorStatus),
+              localComputed: true
+            }
+          : localThreat)
+        : (workerThreat || localThreat);
+
+      catLabel = runLocalAnalysis ? classifyCategory(title, plainDesc, rawCatLabel, kevMatches) : rawCatLabel;
+      entities = Array.from(extractedEntities.values()).slice(0, 12);
     }
 
-    // CISA KEV + Threat + Category + Credibility + WRI Power Plants & Submarine Cables
-    const kevMatches = matchCisaKev(`${title} ${plainDesc}`);
-    const localThreat = computeLocalThreatAndSentiment(title, plainDesc, kevMatches);
-    const workerThreat = raw.threat_analysis;
-
-    const threat_analysis = runLocalAnalysis
-      ? (workerThreat && typeof workerThreat.score === 'number'
-        ? {
-            score: Math.min(98, Math.round(workerThreat.score * 0.45 + localThreat.score * 0.55) + (kevMatches.length ? 12 : 0)),
-            sentiment: typeof workerThreat.sentiment === 'number' ? workerThreat.sentiment : localThreat.sentiment,
-            vectorStatus: localThreat.score >= 75 ? localThreat.vectorStatus : (workerThreat.vectorStatus || localThreat.vectorStatus),
-            localComputed: true
-          }
-        : localThreat)
-      : (workerThreat || localThreat);
-
-    const catLabel = runLocalAnalysis ? classifyCategory(title, plainDesc, rawCatLabel, kevMatches) : rawCatLabel;
     const cred = computeCredibility(source, title, raw.cred);
     const { critical_infra, geopolitics, cable_landing } = checkStrategicProximity(
-      geo.loc.lat,
-      geo.loc.lng,
-      geo.precision,
+      loc.lat,
+      loc.lng,
+      geoPrecision,
       raw.critical_infra,
       raw.geopolitics
     );
@@ -431,9 +426,9 @@ export async function analyzeAndEnrichBatch(rawList, { runLocalAnalysis = true }
       desc,
       source,
       link: String(raw.link || '#'),
-      loc: geo.loc,
-      geoPrecision: geo.precision,
-      analysisVersion: 3,
+      loc,
+      geoPrecision,
+      analysisVersion: 4,
       catKey: `icon-${catLabel.toLowerCase()}`,
       catLabel,
       threat_analysis,
@@ -444,7 +439,7 @@ export async function analyzeAndEnrichBatch(rawList, { runLocalAnalysis = true }
       kevMatches,
       compoundSignals: [],
       corroborated: Boolean(raw.corroborated),
-      entities: Array.from(extractedEntities.values()).slice(0, 12),
+      entities,
       displayDate: `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} • ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
     });
   }
@@ -455,7 +450,6 @@ export async function analyzeAndEnrichBatch(rawList, { runLocalAnalysis = true }
   return { enriched, liveQueue };
 }
 
-// --- Multi-Domain Compound Signal Correlator (IODA Internet Blackouts + USGS Seismic) ---
 export async function correlateMultiDomainSignals(items) {
   if (!items.length) return 0;
 
@@ -467,19 +461,16 @@ export async function correlateMultiDomainSignals(items) {
   const majorQuakes = (usgs?.features || []).filter((f) => (f.properties?.mag ?? 0) >= 4.2 && Array.isArray(f.geometry?.coordinates));
   let correlatedCount = 0;
 
-  // Correlate recent 250 items
   const recent = items.slice(0, 250);
   for (const item of recent) {
     const signals = [];
 
-    // Signal 1: Active National Internet / BGP Blackout (IODA v2)
     const cc = (item.loc?.cc || '').toUpperCase();
     if (cc && iodaMap.has(cc)) {
       const alerts = iodaMap.get(cc);
       signals.push(`IODA Telecom Outage (${cc}: ${alerts.length} active BGP/ping alert${alerts.length > 1 ? 's' : ''})`);
     }
 
-    // Signal 2: Physical Seismic Coincidence within 130 km & 12 hours (USGS)
     for (const q of majorQuakes) {
       const qTime = q.properties?.time || 0;
       if (Math.abs(item.time - qTime) > 43200000) continue;
