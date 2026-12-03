@@ -1,6 +1,7 @@
-import { KEYS, getSettings } from '../core/db.js';
+import { KEYS } from '../core/db.js';
 import {
   bootEnterprisePage,
+  normalizeWorkerUrl,
   store,
   onData,
   escapeHTML,
@@ -10,8 +11,16 @@ import {
   toast
 } from '../core/engine.js';
 import {
+  getDossierCache,
+  getDossierToolResult,
+  saveDossierToolResult,
+  clearDossierToolResult
+} from '../core/aiCache.js';
+import { getThemeConfig } from '../core/themeEngine.js';
+import {
   loadTacticalAirbases,
   loadArmyBases,
+  loadStrategicPorts,
   loadPowerPlants,
   loadAirbases,
   loadSubmarineCables,
@@ -21,18 +30,36 @@ import {
   fetchNasaEonet,
   fetchRainViewerTileUrl,
   getFirmsWmsUrl,
+  getNasaGibsTileUrl,
   fetchOpenSkyFlights,
-  queryGdeltDoc
+  fetchAdsbLolMilitary,
+  queryGdeltDoc,
+  analyzeImageVision,
+  fetchSimilarIntel
 } from '../core/feeds.js';
+import {
+  formatTacticalCoords,
+  getExternalGeointLinks,
+  buildRangeRingsGeoJSON
+} from '../core/tacticalTools.js';
 
 const FREE_GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
 const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
+const DOSSIER_TOOL_LABELS = {
+  similar: 'Vectorize Similar',
+  vision: 'AI Vision IMINT',
+  gdelt: 'GDELT 2.0 Press',
+  exif: 'EXIF Metadata'
+};
+
 let map = null;
 let styleReady = false;
 let activePopup = null;
+let activePopupCoordKey = null;
 let filtered = [];
 let selectedId = null;
+let pendingFocusId = new URLSearchParams(location.search).get('focus');
 
 // Filter & Spatial State
 let searchQ = '';
@@ -41,16 +68,20 @@ let catFilter = 'all';
 let scrubTime = Infinity;
 let playTimer = null;
 
+let coordMode = 'dec'; // 'dec' | 'mgrs' | 'dms'
+let lastCursorPos = { lat: 24, lng: 42 };
+
 let drawMode = null;
 let drawPts = [];
 let geofencePoly = null;
 let drawGeoJSON = EMPTY_FC;
+let ringsGeoJSON = EMPTY_FC;
 let lastKnownIds = new Set();
 
-// Lazy-loaded Multi-Domain Overlay Data
 const overlayData = {
   tacAirbases: EMPTY_FC,
   armyBases: EMPTY_FC,
+  ports: EMPTY_FC,
   cables: EMPTY_FC,
   landings: EMPTY_FC,
   plants: EMPTY_FC,
@@ -59,6 +90,7 @@ const overlayData = {
   usgs: EMPTY_FC,
   eonet: EMPTY_FC,
   flights: EMPTY_FC,
+  milFlights: EMPTY_FC,
   satellites: EMPTY_FC,
   satTrack: EMPTY_FC,
   radarUrl: null
@@ -67,6 +99,9 @@ const loadedOverlays = new Set();
 let satRecords = [];
 let satLoopTimer = null;
 let flightLoopTimer = null;
+let milFlightLoopTimer = null;
+
+const yesterdayISO = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 
 const DEFAULT_LAYERS = {
   nodes: true,
@@ -75,9 +110,12 @@ const DEFAULT_LAYERS = {
   choropleth: false,
   'tac-airbases': false,
   'army-bases': false,
+  ports: false,
   cables: false,
   plants: false,
   airbases: false,
+  gibs: false,
+  'mil-flights': false,
   satellites: false,
   flights: false,
   usgs: false,
@@ -96,16 +134,64 @@ function loadMapPrefs() {
       center: Array.isArray(raw.center) ? raw.center : [42, 24],
       zoom: Number.isFinite(raw.zoom) ? raw.zoom : 2.3,
       satGroup: raw.satGroup || 'stations',
+      gibsMode: raw.gibsMode || 'viirs-true',
+      gibsDate: raw.gibsDate || yesterdayISO,
+      gibsOpacity: Number.isFinite(raw.gibsOpacity) ? raw.gibsOpacity : 0.85,
       layers: { ...DEFAULT_LAYERS, ...(raw.layers || {}) }
     };
   } catch {
-    return { basemap: 'dark-raster', projection: 'mercator', center: [42, 24], zoom: 2.3, satGroup: 'stations', layers: { ...DEFAULT_LAYERS } };
+    return {
+      basemap: 'dark-raster',
+      projection: 'mercator',
+      center: [42, 24],
+      zoom: 2.3,
+      satGroup: 'stations',
+      gibsMode: 'viirs-true',
+      gibsDate: yesterdayISO,
+      gibsOpacity: 0.85,
+      layers: { ...DEFAULT_LAYERS }
+    };
   }
 }
 
 let prefs = loadMapPrefs();
 function savePrefs() {
   localStorage.setItem(KEYS.mapPrefs, JSON.stringify(prefs));
+}
+
+function syncMapBasemapWithTheme(cfg = getThemeConfig()) {
+  if (!cfg || cfg.syncVisuals === false) return;
+  const stage = document.querySelector('.geo-stage');
+  if (stage && cfg.colors?.app) stage.style.background = cfg.colors.app;
+
+  const isLight = cfg.mode === 'light';
+  let target = null;
+  if (isLight && prefs.basemap === 'dark-raster') target = 'light-raster';
+  else if (!isLight && prefs.basemap === 'light-raster') target = 'dark-raster';
+  else if (isLight && (prefs.basemap === 'ofm-dark' || prefs.basemap === 'ofm-fiord')) target = 'ofm-liberty';
+  else if (!isLight && prefs.basemap === 'ofm-liberty') target = 'ofm-dark';
+
+  if (target && target !== prefs.basemap) {
+    prefs.basemap = target;
+    savePrefs();
+    const sel = document.getElementById('geo-basemap');
+    if (sel) sel.value = target;
+    if (map) {
+      styleReady = false;
+      map.setStyle(buildBasemapStyle(target));
+    }
+  }
+}
+
+function coordKeyFor(item) {
+  return `${Number(item.loc.lat).toFixed(4)},${Number(item.loc.lng).toFixed(4)}`;
+}
+
+function getCoLocatedItems(item) {
+  const targetKey = coordKeyFor(item);
+  const inFiltered = filtered.filter((n) => coordKeyFor(n) === targetKey);
+  if (inFiltered.some((n) => n.id === item.id)) return inFiltered;
+  return store.intel.filter((n) => coordKeyFor(n) === targetKey);
 }
 
 function buildBasemapStyle(key) {
@@ -156,7 +242,7 @@ function buildBasemapStyle(key) {
 }
 
 // =========================================================================
-// CRISP CANVAS-DRAWN GPU TACTICAL SYMBOLS (AirBaseDB & ArmyBaseDB)
+// GPU CANVAS TACTICAL SYMBOLS (AirBaseDB, ArmyBaseDB, Military Aircraft)
 // =========================================================================
 function createCanvasIcon(drawFn, size = 40) {
   const canvas = document.createElement('canvas');
@@ -173,32 +259,30 @@ function registerTacticalIcons() {
 
   const drawJetBadge = (ringColor, fillBg, jetColor) => createCanvasIcon((ctx, s) => {
     const cx = s / 2;
-    const cy = s / 2;
     ctx.beginPath();
-    ctx.arc(cx, cy, s * 0.43, 0, Math.PI * 2);
+    ctx.arc(cx, cx, s * 0.43, 0, Math.PI * 2);
     ctx.fillStyle = fillBg;
     ctx.fill();
     ctx.lineWidth = 3;
     ctx.strokeStyle = ringColor;
     ctx.stroke();
 
-    // Sharp tactical aircraft silhouette
     ctx.fillStyle = jetColor;
     ctx.beginPath();
-    ctx.moveTo(cx, s * 0.17);           // Nose
+    ctx.moveTo(cx, s * 0.17);
     ctx.lineTo(cx + s * 0.06, s * 0.37);
-    ctx.lineTo(cx + s * 0.31, s * 0.54);// Right wingtip
+    ctx.lineTo(cx + s * 0.31, s * 0.54);
     ctx.lineTo(cx + s * 0.31, s * 0.61);
     ctx.lineTo(cx + s * 0.06, s * 0.55);
     ctx.lineTo(cx + s * 0.05, s * 0.72);
-    ctx.lineTo(cx + s * 0.15, s * 0.79);// Right tail
+    ctx.lineTo(cx + s * 0.15, s * 0.79);
     ctx.lineTo(cx + s * 0.15, s * 0.84);
     ctx.lineTo(cx, s * 0.79);
-    ctx.lineTo(cx - s * 0.15, s * 0.84);// Left tail
+    ctx.lineTo(cx - s * 0.15, s * 0.84);
     ctx.lineTo(cx - s * 0.15, s * 0.79);
     ctx.lineTo(cx - s * 0.05, s * 0.72);
     ctx.lineTo(cx - s * 0.06, s * 0.55);
-    ctx.lineTo(cx - s * 0.31, s * 0.61);// Left wingtip
+    ctx.lineTo(cx - s * 0.31, s * 0.61);
     ctx.lineTo(cx - s * 0.31, s * 0.54);
     ctx.lineTo(cx - s * 0.06, s * 0.37);
     ctx.closePath();
@@ -216,8 +300,6 @@ function registerTacticalIcons() {
       ctx.strokeStyle = '#F59E0B';
       ctx.stroke();
     }
-
-    // Military tactical shield path
     ctx.beginPath();
     ctx.moveTo(cx, s * 0.13);
     ctx.lineTo(s * 0.80, s * 0.25);
@@ -232,7 +314,6 @@ function registerTacticalIcons() {
     ctx.strokeStyle = strokeColor;
     ctx.stroke();
 
-    // Inner tactical diamond emblem
     ctx.beginPath();
     ctx.moveTo(cx, s * 0.35);
     ctx.lineTo(cx + s * 0.13, s * 0.50);
@@ -245,11 +326,126 @@ function registerTacticalIcons() {
 
   if (!map.hasImage('tac-air-mil')) map.addImage('tac-air-mil', drawJetBadge('#F43F5E', '#180B12', '#FFFFFF'), { pixelRatio: 2 });
   if (!map.hasImage('tac-air-civ')) map.addImage('tac-air-civ', drawJetBadge('#A855F7', '#140E24', '#E9D5FF'), { pixelRatio: 2 });
+  if (!map.hasImage('tac-mil-ac')) map.addImage('tac-mil-ac', drawJetBadge('#F97316', '#211106', '#FDBA74'), { pixelRatio: 2 });
   if (!map.hasImage('tac-army-std')) map.addImage('tac-army-std', drawShieldBadge('#10B981', '#062B20', '#6EE7B7', false), { pixelRatio: 2 });
   if (!map.hasImage('tac-army-for')) map.addImage('tac-army-for', drawShieldBadge('#10B981', '#062B20', '#FBBF24', true), { pixelRatio: 2 });
 }
 
-// --- Local Geospatial Math (Terminator, DBSCAN Theaters, Orbital SGP4 Propagation) ---
+// =========================================================================
+// TACTICAL RANGE RINGS, COORDS & DRAWER CONTROLS
+// =========================================================================
+function plotRangeRings(lat, lng, label) {
+  ringsGeoJSON = buildRangeRingsGeoJSON(lat, lng, label);
+  if (styleReady) map?.getSource('rings-src')?.setData(ringsGeoJSON);
+  const banner = document.getElementById('geo-ring-banner');
+  banner?.classList.remove('hidden');
+  const txt = document.getElementById('geo-ring-text');
+  if (txt) txt.textContent = `RANGE RINGS: ${label} (50 · 300 · 800 · 1500 km)`;
+  map?.flyTo({ center: [lng, lat], zoom: Math.min(map.getZoom(), 5.5), duration: 700 });
+  toast(`Plotted concentric range rings around ${label}`, 'ok');
+}
+
+function clearRangeRings() {
+  ringsGeoJSON = EMPTY_FC;
+  if (styleReady) map?.getSource('rings-src')?.setData(EMPTY_FC);
+  document.getElementById('geo-ring-banner')?.classList.add('hidden');
+}
+
+function updateCoordReadout() {
+  const el = document.getElementById('geo-coords');
+  if (!el || !map) return;
+  const c = formatTacticalCoords(lastCursorPos.lat, lastCursorPos.lng);
+  const z = map.getZoom().toFixed(1);
+  if (coordMode === 'mgrs') el.textContent = `MGRS ${c.mgrs} · Z ${z}`;
+  else if (coordMode === 'dms') el.textContent = `DMS ${c.dms} · Z ${z}`;
+  else el.textContent = `LAT ${lastCursorPos.lat.toFixed(4)} | LNG ${lastCursorPos.lng.toFixed(4)} · Z ${z}`;
+}
+
+function clearPopup() {
+  activePopup?.remove();
+  activePopup = null;
+  activePopupCoordKey = null;
+}
+
+function closeDossier({ alsoClosePointPopup = false } = {}) {
+  const drawer = document.getElementById('geo-dossier');
+  const wasOpen = drawer && !drawer.classList.contains('hidden');
+  if (wasOpen) {
+    drawer.classList.add('hidden');
+    selectedId = null;
+    renderMapFeed();
+  }
+  if (alsoClosePointPopup) clearPopup();
+}
+
+// =========================================================================
+// MULTI-NEWS POINT POPUP (AUTO-SCROLL + HIGHLIGHT + SYNCED WITH DOSSIER)
+// =========================================================================
+function openPointListPopup(items, activeId) {
+  if (!map || !items.length) return;
+  const lead = items[0];
+  const coordKey = coordKeyFor(lead);
+  const lngLat = [lead.loc.lng, lead.loc.lat];
+
+  clearPopup();
+
+  const box = document.createElement('div');
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+      <div class="mono" style="font-size:11px;font-weight:800;color:var(--cyan);letter-spacing:0.4px;">
+        ${escapeHTML(lead.loc.n)} · ${items.length} NEWS
+      </div>
+    </div>
+    <div class="point-pop-list"></div>
+  `;
+
+  const listEl = box.querySelector('.point-pop-list');
+  let activeRowEl = null;
+
+  items.forEach((it, idx) => {
+    const isActive = it.id === activeId;
+    const score = it.threat_analysis?.score ?? 30;
+    const tm = threatMeta(score);
+    const row = document.createElement('div');
+    row.className = `point-pop-item ${isActive ? 'active-highlight' : ''}`;
+    row.dataset.id = it.id;
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;">
+        <span class="mono" style="font-size:9.5px;font-weight:800;color:${tm.color};">#${idx + 1} · RISK ${score}</span>
+        ${isActive ? '<span class="tag tag-brand" style="font-size:9px;padding:1px 5px;">SELECTED</span>' : `<span class="mono muted" style="font-size:9.5px;">${escapeHTML(it.catLabel)}</span>`}
+      </div>
+      <div style="font-size:12px;font-weight:700;line-height:1.35;color:var(--text-primary);">${escapeHTML(it.title)}</div>
+      <div class="mono muted" style="font-size:10px;margin-top:3px;">${escapeHTML(it.source)} · ${escapeHTML(it.displayDate)}</div>
+    `;
+    row.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      focusIntel(it.id, { openPopup: true, fly: false });
+    });
+    if (isActive) activeRowEl = row;
+    listEl.appendChild(row);
+  });
+
+  // Prevent clicks inside the popup from bubbling to map canvas and closing dossier
+  box.addEventListener('click', (ev) => ev.stopPropagation());
+
+  activePopupCoordKey = coordKey;
+  activePopup = new maplibregl.Popup({ offset: 14, closeOnClick: false, maxWidth: '360px' })
+    .setLngLat(lngLat)
+    .setDOMContent(box)
+    .addTo(map);
+
+  activePopup.on('close', () => {
+    activePopupCoordKey = null;
+  });
+
+  if (activeRowEl) {
+    requestAnimationFrame(() => {
+      activeRowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+}
+
+// --- Terminator, DBSCAN Theaters, Orbital SGP4 & Live Airspace ---
 function computeTerminator(date = new Date()) {
   const rad = Math.PI / 180;
   const deg = 180 / Math.PI;
@@ -299,7 +495,9 @@ async function loadSatellitesForGroup(group) {
   if (!window.satellite) return toast('satellite.js library not loaded', 'err');
   try {
     toast(`Fetching CelesTrak "${group}" orbital elements...`);
-    const res = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(group)}&FORMAT=tle`);
+    const target = `https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(group)}&FORMAT=tle`;
+    let res = await fetch(`${normalizeWorkerUrl()}proxy?url=${encodeURIComponent(target)}`);
+    if (!res.ok) res = await fetch(target);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -314,9 +512,7 @@ async function loadSatellitesForGroup(group) {
     satRecords = parsed;
     propagateSatellitesNow();
     if (satLoopTimer) clearInterval(satLoopTimer);
-    satLoopTimer = setInterval(() => {
-      if (prefs.layers.satellites) propagateSatellitesNow();
-    }, 3000);
+    satLoopTimer = setInterval(() => { if (prefs.layers.satellites) propagateSatellitesNow(); }, 3000);
     toast(`Tracking ${parsed.length} live satellites (${group})`, 'ok');
   } catch {
     toast('CelesTrak orbital feed temporarily unreachable', 'err');
@@ -382,13 +578,22 @@ function computeSatelliteGroundTrack(idx) {
   if (styleReady) map?.getSource('sat-track-src')?.setData(overlayData.satTrack);
 }
 
+async function refreshMilitaryFlights() {
+  if (!map || !prefs.layers['mil-flights']) return;
+  try {
+    overlayData.milFlights = await fetchAdsbLolMilitary();
+    if (styleReady) map.getSource('mil-flights-src')?.setData(overlayData.milFlights);
+    toast(`Tracked ${overlayData.milFlights.features.length} live military aircraft (adsb.lol)`, 'ok');
+  } catch (err) {
+    toast(`adsb.lol military feed unavailable: ${err.message}`, 'err');
+  }
+}
+
 async function refreshViewportFlights() {
   if (!map || !prefs.layers.flights) return;
   const b = map.getBounds();
-  const latSpan = b.getNorth() - b.getSouth();
-  const lngSpan = b.getEast() - b.getWest();
-  if (latSpan > 40 || lngSpan > 55) {
-    toast('Zoom into a region (Z4+) to fetch live OpenSky ADS-B aircraft', 'info');
+  if ((b.getNorth() - b.getSouth()) > 40 || (b.getEast() - b.getWest()) > 55) {
+    toast('Zoom into a region (Z4+) to fetch live OpenSky commercial aircraft', 'info');
     return;
   }
   try {
@@ -400,7 +605,7 @@ async function refreshViewportFlights() {
     });
     if (styleReady) map.getSource('flights-src')?.setData(overlayData.flights);
   } catch {
-    toast('OpenSky anonymous rate-limit hit — set your Worker /proxy URL in System Settings', 'err');
+    toast('OpenSky anonymous rate-limit hit — try again in a minute', 'err');
   }
 }
 
@@ -422,10 +627,35 @@ function buildChoroplethGeoJSON() {
   };
 }
 
-// Lazy-Loader for Every Optional Layer
+function addOrUpdateGibsLayer() {
+  if (!map || !styleReady) return;
+  if (map.getLayer('gibs-layer')) map.removeLayer('gibs-layer');
+  if (map.getSource('gibs-src')) map.removeSource('gibs-src');
+
+  const maxzoom = prefs.gibsMode === 'viirs-night' ? 8 : 9;
+  map.addSource('gibs-src', {
+    type: 'raster',
+    tiles: [getNasaGibsTileUrl(prefs.gibsMode, prefs.gibsDate)],
+    tileSize: 256,
+    maxzoom
+  });
+
+  const before = map.getLayer('choro-fill') ? 'choro-fill' : undefined;
+  map.addLayer({
+    id: 'gibs-layer',
+    type: 'raster',
+    source: 'gibs-src',
+    layout: { visibility: vis(prefs.layers.gibs) },
+    paint: { 'raster-opacity': prefs.gibsOpacity }
+  }, before);
+}
+
 async function ensureOverlayLoaded(key) {
-  if (key === 'satellites') {
-    await loadSatellitesForGroup(prefs.satGroup);
+  if (key === 'gibs') { addOrUpdateGibsLayer(); return; }
+  if (key === 'satellites') { await loadSatellitesForGroup(prefs.satGroup); return; }
+  if (key === 'mil-flights') {
+    await refreshMilitaryFlights();
+    if (!milFlightLoopTimer) milFlightLoopTimer = setInterval(() => { if (prefs.layers['mil-flights']) refreshMilitaryFlights(); }, 60000);
     return;
   }
   if (key === 'flights') {
@@ -439,11 +669,15 @@ async function ensureOverlayLoaded(key) {
   if (key === 'tac-airbases') {
     overlayData.tacAirbases = await loadTacticalAirbases();
     if (styleReady) map?.getSource('tac-airbases-src')?.setData(overlayData.tacAirbases);
-    toast(`Loaded ${overlayData.tacAirbases.features.length} Tactical Airbases (AirBaseDB)`, 'ok');
+    toast(`Loaded ${overlayData.tacAirbases.features.length} Tactical Airbases (${overlayData.tacAirbases._source || 'OK'})`, 'ok');
   } else if (key === 'army-bases') {
     overlayData.armyBases = await loadArmyBases();
     if (styleReady) map?.getSource('army-bases-src')?.setData(overlayData.armyBases);
-    toast(`Loaded ${overlayData.armyBases.features.length} Army Commands (ArmyBaseDB)`, 'ok');
+    toast(`Loaded ${overlayData.armyBases.features.length} Army Commands (${overlayData.armyBases._source || 'OK'})`, 'ok');
+  } else if (key === 'ports') {
+    overlayData.ports = await loadStrategicPorts();
+    if (styleReady) map?.getSource('ports-src')?.setData(overlayData.ports);
+    toast(`Loaded ${overlayData.ports.features.length} NGA Strategic Ports`, 'ok');
   } else if (key === 'cables') {
     const [cables, landings] = await Promise.all([loadSubmarineCables(), loadLandingPoints()]);
     overlayData.cables = cables;
@@ -489,7 +723,6 @@ async function ensureOverlayLoaded(key) {
   }
 }
 
-// --- Map Layer Registration ---
 function vis(flag) { return flag ? 'visible' : 'none'; }
 
 function addOrUpdateRadarLayer() {
@@ -505,7 +738,8 @@ function registerLayers() {
   const L = prefs.layers;
   registerTacticalIcons();
 
-  // 1. Country Threat Choropleth
+  addOrUpdateGibsLayer();
+
   map.addSource('choro-src', { type: 'geojson', data: L.choropleth ? buildChoroplethGeoJSON() : EMPTY_FC });
   map.addLayer({
     id: 'choro-fill', type: 'fill', source: 'choro-src',
@@ -516,22 +750,29 @@ function registerLayers() {
     }
   });
 
-  // 2. Solar Day/Night Terminator
   map.addSource('term-src', { type: 'geojson', data: L.terminator ? computeTerminator() : EMPTY_FC });
   map.addLayer({ id: 'term-fill', type: 'fill', source: 'term-src', layout: { visibility: vis(L.terminator) }, paint: { 'fill-color': '#020617', 'fill-opacity': 0.36 } });
 
-  // 3. RainViewer Weather Radar & NASA FIRMS Thermal WMS
   if (overlayData.radarUrl) addOrUpdateRadarLayer();
   map.addSource('firms-src', { type: 'raster', tiles: [getFirmsWmsUrl()], tileSize: 256, maxzoom: 12 });
   map.addLayer({ id: 'firms-layer', type: 'raster', source: 'firms-src', layout: { visibility: vis(L.firms) }, paint: { 'raster-opacity': 0.85 } });
 
-  // 4. TeleGeography Submarine Cables & Landing Stations
   map.addSource('cables-src', { type: 'geojson', data: overlayData.cables });
   map.addLayer({ id: 'cables-line', type: 'line', source: 'cables-src', layout: { visibility: vis(L.cables) }, paint: { 'line-color': '#06B6D4', 'line-width': 1.4, 'line-opacity': 0.72 } });
   map.addSource('landings-src', { type: 'geojson', data: overlayData.landings });
   map.addLayer({ id: 'landings-pts', type: 'circle', source: 'landings-src', layout: { visibility: vis(L.cables) }, paint: { 'circle-radius': 3.5, 'circle-color': '#22D3EE', 'circle-stroke-width': 1, 'circle-stroke-color': '#070A0F' } });
 
-  // 5. WRI Nuclear & Major Power Plants
+  map.addSource('ports-src', { type: 'geojson', data: overlayData.ports });
+  map.addLayer({
+    id: 'ports-pts', type: 'circle', source: 'ports-src',
+    layout: { visibility: vis(L.ports) },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 2, 2.2, 8, 5.2],
+      'circle-color': '#38BDF8',
+      'circle-stroke-width': 1, 'circle-stroke-color': '#082F49'
+    }
+  });
+
   map.addSource('plants-src', { type: 'geojson', data: overlayData.plants });
   map.addLayer({
     id: 'plants-pts', type: 'circle', source: 'plants-src',
@@ -543,7 +784,6 @@ function registerLayers() {
     }
   });
 
-  // 6. Global OurAirports Airfields
   map.addSource('airbases-src', { type: 'geojson', data: overlayData.airbases });
   map.addLayer({
     id: 'airbases-pts', type: 'circle', source: 'airbases-src',
@@ -555,12 +795,9 @@ function registerLayers() {
     }
   });
 
-  // 7. CURATED TACTICAL AIRBASES (AirBaseDB — Custom Jet Icons + Zoom Labels)
   map.addSource('tac-airbases-src', { type: 'geojson', data: overlayData.tacAirbases });
   map.addLayer({
-    id: 'tac-airbases-layer',
-    type: 'symbol',
-    source: 'tac-airbases-src',
+    id: 'tac-airbases-layer', type: 'symbol', source: 'tac-airbases-src',
     layout: {
       visibility: vis(L['tac-airbases']),
       'icon-image': ['case', ['get', 'isCivil'], 'tac-air-civ', 'tac-air-mil'],
@@ -570,33 +807,15 @@ function registerLayers() {
   });
   try {
     map.addLayer({
-      id: 'tac-airbases-labels',
-      type: 'symbol',
-      source: 'tac-airbases-src',
-      minzoom: 6.2,
-      layout: {
-        visibility: vis(L['tac-airbases']),
-        'text-field': ['get', 'name'],
-        'text-font': ['Noto Sans Bold'],
-        'text-size': 10.5,
-        'text-offset': [0, 1.45],
-        'text-anchor': 'top',
-        'text-optional': true
-      },
-      paint: {
-        'text-color': ['case', ['get', 'isCivil'], '#D8B4FE', '#FDA4AF'],
-        'text-halo-color': '#070A0F',
-        'text-halo-width': 1.4
-      }
+      id: 'tac-airbases-labels', type: 'symbol', source: 'tac-airbases-src', minzoom: 6.2,
+      layout: { visibility: vis(L['tac-airbases']), 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5, 'text-offset': [0, 1.45], 'text-anchor': 'top', 'text-optional': true },
+      paint: { 'text-color': ['case', ['get', 'isCivil'], '#D8B4FE', '#FDA4AF'], 'text-halo-color': '#070A0F', 'text-halo-width': 1.4 }
     });
   } catch {}
 
-  // 8. CURATED ARMY & GROUND COMMANDS (ArmyBaseDB — Tactical Shields + Foreign Detachment Ring)
   map.addSource('army-bases-src', { type: 'geojson', data: overlayData.armyBases });
   map.addLayer({
-    id: 'army-bases-layer',
-    type: 'symbol',
-    source: 'army-bases-src',
+    id: 'army-bases-layer', type: 'symbol', source: 'army-bases-src',
     layout: {
       visibility: vis(L['army-bases']),
       'icon-image': ['case', ['get', 'hasForeign'], 'tac-army-for', 'tac-army-std'],
@@ -606,59 +825,58 @@ function registerLayers() {
   });
   try {
     map.addLayer({
-      id: 'army-bases-labels',
-      type: 'symbol',
-      source: 'army-bases-src',
-      minzoom: 6.2,
-      layout: {
-        visibility: vis(L['army-bases']),
-        'text-field': ['get', 'name'],
-        'text-font': ['Noto Sans Bold'],
-        'text-size': 10.5,
-        'text-offset': [0, 1.5],
-        'text-anchor': 'top',
-        'text-optional': true
-      },
-      paint: {
-        'text-color': ['case', ['get', 'hasForeign'], '#FCD34D', '#6EE7B7'],
-        'text-halo-color': '#070A0F',
-        'text-halo-width': 1.4
-      }
+      id: 'army-bases-labels', type: 'symbol', source: 'army-bases-src', minzoom: 6.2,
+      layout: { visibility: vis(L['army-bases']), 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true },
+      paint: { 'text-color': ['case', ['get', 'hasForeign'], '#FCD34D', '#6EE7B7'], 'text-halo-color': '#070A0F', 'text-halo-width': 1.4 }
     });
   } catch {}
 
-  // 9. USGS Seismic & NASA EONET Disasters
   map.addSource('usgs-src', { type: 'geojson', data: overlayData.usgs });
   map.addLayer({
-    id: 'usgs-pts', type: 'circle', source: 'usgs-src',
-    layout: { visibility: vis(L.usgs) },
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['coalesce', ['get', 'mag'], 3], 2.5, 4, 7, 15],
-      'circle-color': 'rgba(245,158,11,0.35)', 'circle-stroke-width': 1.8, 'circle-stroke-color': '#F59E0B'
-    }
+    id: 'usgs-pts', type: 'circle', source: 'usgs-src', layout: { visibility: vis(L.usgs) },
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['coalesce', ['get', 'mag'], 3], 2.5, 4, 7, 15], 'circle-color': 'rgba(245,158,11,0.35)', 'circle-stroke-width': 1.8, 'circle-stroke-color': '#F59E0B' }
   });
   map.addSource('eonet-src', { type: 'geojson', data: overlayData.eonet });
   map.addLayer({ id: 'eonet-pts', type: 'circle', source: 'eonet-src', layout: { visibility: vis(L.eonet) }, paint: { 'circle-radius': 6, 'circle-color': '#14B8A6', 'circle-stroke-width': 1.5, 'circle-stroke-color': '#070A0F' } });
 
-  // 10. Live OpenSky Airspace Flights
   map.addSource('flights-src', { type: 'geojson', data: overlayData.flights });
+  map.addLayer({ id: 'flights-pts', type: 'circle', source: 'flights-src', layout: { visibility: vis(L.flights) }, paint: { 'circle-radius': 4, 'circle-color': '#38BDF8', 'circle-stroke-width': 1, 'circle-stroke-color': '#070A0F' } });
+
+  map.addSource('mil-flights-src', { type: 'geojson', data: overlayData.milFlights });
   map.addLayer({
-    id: 'flights-pts', type: 'circle', source: 'flights-src',
-    layout: { visibility: vis(L.flights) },
-    paint: { 'circle-radius': 4, 'circle-color': '#38BDF8', 'circle-stroke-width': 1, 'circle-stroke-color': '#070A0F' }
+    id: 'mil-flights-pts', type: 'symbol', source: 'mil-flights-src',
+    layout: {
+      visibility: vis(L['mil-flights']),
+      'icon-image': 'tac-mil-ac',
+      'icon-size': 0.72,
+      'icon-rotate': ['coalesce', ['get', 'heading'], 0],
+      'icon-rotation-alignment': 'map',
+      'icon-allow-overlap': true
+    }
   });
 
-  // 11. Live Orbital Satellites + Ground Track
   map.addSource('sat-track-src', { type: 'geojson', data: overlayData.satTrack });
   map.addLayer({ id: 'sat-track-line', type: 'line', source: 'sat-track-src', layout: { visibility: vis(L.satellites) }, paint: { 'line-color': '#A855F7', 'line-width': 1.6, 'line-dasharray': [3, 2] } });
   map.addSource('sat-src', { type: 'geojson', data: overlayData.satellites });
-  map.addLayer({
-    id: 'sat-pts', type: 'circle', source: 'sat-src',
-    layout: { visibility: vis(L.satellites) },
-    paint: { 'circle-radius': 5.5, 'circle-color': '#C084FC', 'circle-stroke-width': 1.8, 'circle-stroke-color': '#FFFFFF' }
-  });
+  map.addLayer({ id: 'sat-pts', type: 'circle', source: 'sat-src', layout: { visibility: vis(L.satellites) }, paint: { 'circle-radius': 5.5, 'circle-color': '#C084FC', 'circle-stroke-width': 1.8, 'circle-stroke-color': '#FFFFFF' } });
 
-  // 12. DBSCAN Active Theaters & User Drawings
+  map.addSource('rings-src', { type: 'geojson', data: ringsGeoJSON });
+  map.addLayer({
+    id: 'rings-fill', type: 'fill', source: 'rings-src', filter: ['==', '$type', 'Polygon'],
+    paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.06 }
+  });
+  map.addLayer({
+    id: 'rings-line', type: 'line', source: 'rings-src', filter: ['==', '$type', 'Polygon'],
+    paint: { 'line-color': ['get', 'color'], 'line-width': 1.8, 'line-dasharray': [4, 2] }
+  });
+  try {
+    map.addLayer({
+      id: 'rings-labels', type: 'symbol', source: 'rings-src', filter: ['==', ['get', 'isLabel'], true],
+      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-allow-overlap': true },
+      paint: { 'text-color': ['get', 'color'], 'text-halo-color': '#070A0F', 'text-halo-width': 1.6 }
+    });
+  } catch {}
+
   map.addSource('theaters-src', { type: 'geojson', data: EMPTY_FC });
   map.addLayer({ id: 'theaters-fill', type: 'fill', source: 'theaters-src', layout: { visibility: vis(L.theaters) }, paint: { 'fill-color': '#EF4444', 'fill-opacity': 0.2 } });
   map.addLayer({ id: 'theaters-line', type: 'line', source: 'theaters-src', layout: { visibility: vis(L.theaters) }, paint: { 'line-color': '#EF4444', 'line-width': 2, 'line-dasharray': [3, 2] } });
@@ -668,11 +886,9 @@ function registerLayers() {
   map.addLayer({ id: 'draw-line', type: 'line', source: 'draw-src', paint: { 'line-color': '#38BDF8', 'line-width': 2.2, 'line-dasharray': [2, 1.5] } });
   map.addLayer({ id: 'draw-pts', type: 'circle', source: 'draw-src', filter: ['==', '$type', 'Point'], paint: { 'circle-radius': 4.5, 'circle-color': '#38BDF8', 'circle-stroke-width': 1.5, 'circle-stroke-color': '#070A0F' } });
 
-  // 13. Intel Heatmap & Clustered OSINT Nodes (Always Topmost)
   map.addSource('heat-src', { type: 'geojson', data: EMPTY_FC });
   map.addLayer({
-    id: 'intel-heat', type: 'heatmap', source: 'heat-src',
-    layout: { visibility: vis(L.heat) },
+    id: 'intel-heat', type: 'heatmap', source: 'heat-src', layout: { visibility: vis(L.heat) },
     paint: {
       'heatmap-weight': ['interpolate', ['linear'], ['get', 'threat'], 0, 0.3, 100, 1.5],
       'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 0, 1, 9, 3],
@@ -683,14 +899,23 @@ function registerLayers() {
   });
 
   const showNodes = vis(L.nodes && !L.heat);
-  map.addSource('intel-src', { type: 'geojson', data: EMPTY_FC, cluster: true, clusterMaxZoom: 11, clusterRadius: 42 });
+  map.addSource('intel-src', {
+    type: 'geojson',
+    data: EMPTY_FC,
+    cluster: true,
+    clusterMaxZoom: 11,
+    clusterRadius: 42,
+    clusterProperties: {
+      totalEvents: ['+', ['get', 'count']]
+    }
+  });
 
   map.addLayer({
     id: 'intel-clusters', type: 'circle', source: 'intel-src', filter: ['has', 'point_count'],
     layout: { visibility: showNodes },
     paint: {
-      'circle-color': ['step', ['get', 'point_count'], '#4F46E5', 8, '#D97706', 25, '#DC2626'],
-      'circle-radius': ['step', ['get', 'point_count'], 16, 8, 21, 25, 26],
+      'circle-color': ['step', ['coalesce', ['get', 'totalEvents'], ['get', 'point_count']], '#4F46E5', 8, '#D97706', 25, '#DC2626'],
+      'circle-radius': ['step', ['coalesce', ['get', 'totalEvents'], ['get', 'point_count']], 16, 8, 21, 25, 26],
       'circle-stroke-width': 2, 'circle-stroke-color': 'rgba(255,255,255,0.85)', 'circle-opacity': 0.92
     }
   });
@@ -698,21 +923,57 @@ function registerLayers() {
     id: 'intel-halo', type: 'circle', source: 'intel-src',
     filter: ['all', ['!', ['has', 'point_count']], ['>=', ['get', 'threat'], 75]],
     layout: { visibility: showNodes },
-    paint: { 'circle-radius': 14, 'circle-color': 'rgba(239,68,68,0.28)', 'circle-stroke-width': 1.2, 'circle-stroke-color': 'rgba(239,68,68,0.75)' }
+    paint: {
+      'circle-radius': ['case', ['>', ['get', 'count'], 1], 19, 14],
+      'circle-color': 'rgba(239,68,68,0.28)',
+      'circle-stroke-width': 1.2,
+      'circle-stroke-color': 'rgba(239,68,68,0.75)'
+    }
   });
   map.addLayer({
     id: 'intel-points', type: 'circle', source: 'intel-src', filter: ['!', ['has', 'point_count']],
     layout: { visibility: showNodes },
     paint: {
-      'circle-radius': ['case', ['>=', ['get', 'threat'], 75], 8, ['>', ['get', 'count'], 1], 7.5, 6.2],
-      'circle-color': ['case', ['>=', ['get', 'threat'], 75], '#EF4444', ['>=', ['get', 'threat'], 55], '#F59E0B', ['get', 'corroborated'], '#10B981', '#6366F1'],
+      'circle-radius': [
+        'case',
+        ['>', ['get', 'count'], 1], 12.5,
+        ['>=', ['get', 'threat'], 75], 8,
+        6.5
+      ],
+      'circle-color': [
+        'case',
+        ['>=', ['get', 'threat'], 75], '#EF4444',
+        ['>=', ['get', 'threat'], 55], '#F59E0B',
+        ['get', 'corroborated'], '#10B981',
+        '#6366F1'
+      ],
       'circle-stroke-width': 2, 'circle-stroke-color': '#F8FAFC'
     }
   });
   try {
     map.addLayer({
       id: 'intel-cluster-count', type: 'symbol', source: 'intel-src', filter: ['has', 'point_count'],
-      layout: { visibility: showNodes, 'text-field': ['get', 'point_count_abbreviated'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-allow-overlap': true },
+      layout: {
+        visibility: showNodes,
+        'text-field': ['to-string', ['coalesce', ['get', 'totalEvents'], ['get', 'point_count']]],
+        'text-font': ['Noto Sans Bold'],
+        'text-size': 12,
+        'text-allow-overlap': true
+      },
+      paint: { 'text-color': '#FFFFFF' }
+    });
+    map.addLayer({
+      id: 'intel-point-count',
+      type: 'symbol',
+      source: 'intel-src',
+      filter: ['all', ['!', ['has', 'point_count']], ['>', ['get', 'count'], 1]],
+      layout: {
+        visibility: showNodes,
+        'text-field': ['to-string', ['get', 'count']],
+        'text-font': ['Noto Sans Bold'],
+        'text-size': 11,
+        'text-allow-overlap': true
+      },
       paint: { 'text-color': '#FFFFFF' }
     });
   } catch {}
@@ -725,15 +986,18 @@ function updateLayerVis() {
   if (L.choropleth) map.getSource('choro-src')?.setData(buildChoroplethGeoJSON());
 
   const setV = (ids, on) => ids.forEach((id) => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis(on)); });
-  setV(['intel-clusters', 'intel-cluster-count', 'intel-halo', 'intel-points'], L.nodes && !L.heat);
+  setV(['intel-clusters', 'intel-cluster-count', 'intel-halo', 'intel-points', 'intel-point-count'], L.nodes && !L.heat);
   setV(['intel-heat'], L.heat);
   setV(['theaters-fill', 'theaters-line'], L.theaters);
   setV(['choro-fill'], L.choropleth);
   setV(['tac-airbases-layer', 'tac-airbases-labels'], L['tac-airbases']);
   setV(['army-bases-layer', 'army-bases-labels'], L['army-bases']);
+  setV(['ports-pts'], L.ports);
   setV(['cables-line', 'landings-pts'], L.cables);
   setV(['plants-pts'], L.plants);
   setV(['airbases-pts'], L.airbases);
+  setV(['gibs-layer'], L.gibs);
+  setV(['mil-flights-pts'], L['mil-flights']);
   setV(['sat-pts', 'sat-track-line'], L.satellites);
   setV(['flights-pts'], L.flights);
   setV(['usgs-pts'], L.usgs);
@@ -748,7 +1012,7 @@ function syncIntelToMap() {
 
   const groups = new Map();
   filtered.forEach((n) => {
-    const k = `${n.loc.lat.toFixed(4)},${n.loc.lng.toFixed(4)}`;
+    const k = coordKeyFor(n);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(n);
   });
@@ -782,7 +1046,6 @@ function syncIntelToMap() {
   if (prefs.layers.choropleth) map.getSource('choro-src')?.setData(buildChoroplethGeoJSON());
 }
 
-// --- Filtering & Feed ---
 function populateCategorySelect() {
   const sel = document.getElementById('geo-cat-select');
   if (!sel) return;
@@ -799,8 +1062,8 @@ function applyMapFilters() {
     if (catFilter !== 'all' && n.catLabel !== catFilter) return false;
     if (quickMode === 'critical' && (n.threat_analysis?.score ?? 0) < 75) return false;
     if (quickMode === 'verified' && !n.corroborated) return false;
-    if (quickMode === 'strategic' && !n.critical_infra && !n.geopolitics && !n.cable_landing) return false;
-    if (quickMode === 'compound' && !(n.compoundSignals?.length || n.kevMatches?.length)) return false;
+    if (quickMode === 'strategic' && !n.critical_infra && !n.geopolitics && !n.cable_landing && !n.strategic_port) return false;
+    if (quickMode === 'sanctioned' && !(n.sanctionedHits?.length)) return false;
     if (q && !`${n.title} ${n.loc.n} ${n.source}`.toLowerCase().includes(q)) return false;
     if (geofencePoly && window.turf) {
       try { if (!turf.booleanPointInPolygon(turf.point([n.loc.lng, n.loc.lat]), geofencePoly)) return false; } catch {}
@@ -813,22 +1076,30 @@ function applyMapFilters() {
   syncIntelToMap();
 }
 
-function renderMapFeed() {
+function renderMapFeed({ scrollToSelected = false } = {}) {
   const list = document.getElementById('geo-feed-list');
   if (!filtered.length) {
     list.innerHTML = '<div class="empty-box">No events match active map filters.</div>';
     return;
   }
 
+  // Ensure the selected item is always rendered even if it sits beyond index 120
+  const selIdx = selectedId ? filtered.findIndex((n) => n.id === selectedId) : -1;
+  const renderLimit = Math.max(120, selIdx >= 0 ? selIdx + 10 : 120);
+
   const frag = document.createDocumentFragment();
-  filtered.slice(0, 120).forEach((n) => {
+  let selectedCard = null;
+
+  filtered.slice(0, renderLimit).forEach((n) => {
     const score = n.threat_analysis?.score ?? 0;
     const sev = score >= 75 ? 'crit' : score >= 55 ? 'med' : n.corroborated ? 'low' : '';
+    const isSel = selectedId === n.id;
     const card = document.createElement('div');
-    card.className = `geo-item ${sev} ${selectedId === n.id ? 'selected' : ''}`;
+    card.className = `geo-item ${sev} ${isSel ? 'selected' : ''}`;
+    card.dataset.id = n.id;
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10px;color:var(--text-muted);margin-bottom:4px;">
-        <span>${escapeHTML(n.catLabel)}${n.compoundSignals?.length ? ' · <strong style="color:#EF4444;">COMPOUND</strong>' : ''}</span>
+        <span>${escapeHTML(n.catLabel)}${n.sanctionedHits?.length ? ' · <strong style="color:#EF4444;">SANCTIONED</strong>' : ''}</span>
         <span>${escapeHTML(n.displayDate)}</span>
       </div>
       <div style="font-size:12.5px;font-weight:600;line-height:1.35;margin-bottom:5px;">${escapeHTML(n.title)}</div>
@@ -837,22 +1108,105 @@ function renderMapFeed() {
         <span class="tag tag-brand">${escapeHTML(n.loc.n)}</span>
       </div>
     `;
-    card.addEventListener('click', () => focusIntel(n.id));
+    card.addEventListener('click', () => focusIntel(n.id, { openPopup: true, fly: true }));
+    if (isSel) selectedCard = card;
     frag.appendChild(card);
   });
+
   list.innerHTML = '';
   list.appendChild(frag);
+
+  if (scrollToSelected && selectedCard) {
+    requestAnimationFrame(() => {
+      selectedCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
 }
 
-// --- Right Dossier Drawer ---
-function focusIntel(id) {
+function focusIntel(id, { openPopup = true, fly = true } = {}) {
   const item = store.intel.find((n) => n.id === id);
   if (!item) return;
+
+  // If the item is currently hidden by filters (e.g. opened from ?focus=id), reset filters so it appears
+  if (!filtered.some((n) => n.id === id)) {
+    searchQ = '';
+    quickMode = 'all';
+    catFilter = 'all';
+    scrubTime = Infinity;
+    const sEl = document.getElementById('geo-search');
+    if (sEl) sEl.value = '';
+    const cEl = document.getElementById('geo-cat-select');
+    if (cEl) cEl.value = 'all';
+    document.querySelectorAll('#geo-quick-chips .geo-chip').forEach((x) => x.classList.toggle('active', x.dataset.q === 'all'));
+    applyMapFilters();
+  }
+
   selectedId = id;
   if (window.innerWidth <= 860) document.getElementById('geo-feed')?.classList.remove('mob-open');
-  map?.flyTo({ center: [item.loc.lng, item.loc.lat], zoom: Math.max(map.getZoom(), 7.5), duration: 900 });
+
+  // 1. Open Right Intel Dossier (and restore any saved persistent AI results)
   openDossier(item);
-  renderMapFeed();
+
+  // 2. Highlight & auto-scroll the item in the left GEOINT Stream list
+  renderMapFeed({ scrollToSelected: true });
+
+  // 3. Open the Map Point News List Popup (if multiple news share this point) + highlight & scroll to this item
+  const coLocated = getCoLocatedItems(item);
+  if (openPopup && coLocated.length > 1) {
+    openPointListPopup(coLocated, id);
+  } else {
+    clearPopup();
+  }
+
+  // 4. Center camera with right padding so the 465px Intel Dossier never covers the pin or its list popup
+  if (fly && map) {
+    const pad = window.innerWidth > 860
+      ? { top: 60, bottom: 70, left: 30, right: 480 }
+      : { top: 40, bottom: 260, left: 20, right: 20 };
+    map.flyTo({
+      center: [item.loc.lng, item.loc.lat],
+      zoom: Math.max(map.getZoom(), 7.5),
+      padding: pad,
+      duration: 850
+    });
+  }
+}
+
+function tryPendingFocus() {
+  if (!pendingFocusId || !styleReady || !store.intel.length) return;
+  if (store.intel.some((n) => n.id === pendingFocusId)) {
+    const id = pendingFocusId;
+    pendingFocusId = null;
+    focusIntel(id, { openPopup: true, fly: true });
+  }
+}
+
+// =========================================================================
+// INTEL DOSSIER WITH PERSISTENT AI CACHE (REFRESH + CLEAR BUTTONS)
+// =========================================================================
+function renderDossierToolPayload(container, toolKey, record) {
+  if (!record) return;
+  if (toolKey === 'similar') {
+    const matches = Array.isArray(record.matches) ? record.matches : [];
+    if (!matches.length) {
+      container.textContent = record.note || 'No semantically similar incidents found above 0.68 cosine similarity yet.';
+    } else {
+      container.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:var(--cyan);">VECTORIZE SEMANTIC MATCHES (${matches.length}):</div>` +
+        matches.map((m) => `<div style="margin-bottom:8px;"><a href="./map.html?focus=${encodeURIComponent(m.id)}" style="color:var(--text-primary);font-weight:600;">${escapeHTML(m.title || m.id)}</a><br><span class="muted">${Math.round((m.similarity || 0) * 100)}% match · ${escapeHTML(m.loc || '')} · ${escapeHTML(m.source || '')}</span></div>`).join('');
+    }
+    return;
+  }
+  if (toolKey === 'gdelt') {
+    const arts = Array.isArray(record.articles) ? record.articles : [];
+    if (!arts.length) {
+      container.textContent = record.text || 'No matching global GDELT articles found in recent window.';
+    } else {
+      container.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:var(--cyan);">GDELT 2.0 CORROBORATING COVERAGE (${arts.length}):</div>` +
+        arts.map((a) => `<div style="margin-bottom:8px;"><a href="${escapeHTML(a.url)}" target="_blank" rel="noopener" style="color:var(--text-primary);font-weight:600;">${escapeHTML(a.title)}</a><br><span class="muted">${escapeHTML(a.domain || '')} · ${escapeHTML(a.sourcecountry || '')}</span></div>`).join('');
+    }
+    return;
+  }
+  container.textContent = record.text || '';
 }
 
 function openDossier(item) {
@@ -863,87 +1217,215 @@ function openDossier(item) {
   const t = item.threat_analysis;
   const tm = threatMeta(t?.score);
   const safeDesc = sanitizeHTML(item.desc);
+  const coords = formatTacticalCoords(item.loc.lat, item.loc.lng);
+  const extLinks = getExternalGeointLinks(item.loc.lat, item.loc.lng);
+
+  const mediaHtml = item.video
+    ? `<div class="d-media"><video controls autoplay muted playsinline loop src="${escapeHTML(item.video)}"></video></div>`
+    : item.image
+      ? `<div class="d-media"><img id="dos-media-img" src="${escapeHTML(item.image)}" alt="Intel Media" referrerpolicy="no-referrer" loading="eager" /></div>`
+      : '';
 
   body.innerHTML = `
     <h2 style="margin:0;font-size:16px;font-weight:800;line-height:1.35;">${escapeHTML(item.title)}</h2>
     <div class="mono muted" style="font-size:11px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
       <span>${escapeHTML(item.source)}</span><span>•</span><span>${escapeHTML(item.displayDate)}</span>
-      <span class="tag tag-brand">${escapeHTML(item.loc.n)} (${item.loc.lat.toFixed(2)}, ${item.loc.lng.toFixed(2)})</span>
+      <span class="tag tag-brand">${escapeHTML(item.loc.n)}</span>
       ${item.geoPrecision ? `<span class="tag tag-low">${escapeHTML(item.geoPrecision)}</span>` : ''}
+      ${item.confidence ? `<span class="tag tag-neutral">CONF ${item.confidence}%</span>` : ''}
+    </div>
+    <div class="mono muted" style="font-size:10.5px;padding:6px 9px;background:var(--bg-app);border-radius:5px;border:1px solid var(--border-subtle);">
+      DEC: ${escapeHTML(coords.decimal)}<br>
+      MGRS: <strong style="color:var(--cyan);">${escapeHTML(coords.mgrs)}</strong> · DMS: ${escapeHTML(coords.dms)}
     </div>
     ${t ? `
       <div class="dossier-metrics">
-        <div class="d-metric"><div class="mono muted" style="font-size:9.5px;">THREAT</div><div class="mono" style="font-size:16px;font-weight:800;color:${tm.color};">${t.score}/100</div></div>
+        <div class="d-metric"><div class="mono muted" style="font-size:9.5px;">AI THREAT</div><div class="mono" style="font-size:16px;font-weight:800;color:${tm.color};">${t.score}/100</div></div>
         <div class="d-metric"><div class="mono muted" style="font-size:9.5px;">SENTIMENT</div><div class="mono" style="font-size:16px;font-weight:800;">${t.sentiment > 0 ? '+' : ''}${t.sentiment}</div></div>
         <div class="d-metric"><div class="mono muted" style="font-size:9.5px;">VECTOR</div><div class="mono" style="font-size:11px;font-weight:800;color:${tm.color};">${escapeHTML(String(t.vectorStatus || '--'))}</div></div>
       </div>
     ` : ''}
+    ${item.sanctionedHits?.length ? `<div class="d-callout red"><strong>OPENSANCTIONS WATCHLIST MATCH:</strong> ${item.sanctionedHits.map((s) => `${escapeHTML(s.name)} (${escapeHTML(s.schema)} · ${escapeHTML(s.dataset)})`).join(', ')}</div>` : ''}
     ${item.compoundSignals?.length ? `<div class="d-callout red"><strong>COMPOUND CORRELATION ALERT:</strong> ${escapeHTML(item.compoundSignals.join(' + '))}</div>` : ''}
-    ${item.kevMatches?.length ? `<div class="d-callout red"><strong>CISA KEV EXPLOITED CVE:</strong> ${item.kevMatches.map((k) => `${escapeHTML(k.cveID)} (${escapeHTML(k.vendorProject)} ${escapeHTML(k.product)})`).join(', ')}</div>` : ''}
-    ${item.critical_infra ? `<div class="d-callout red"><strong>POWER / CRITICAL INFRASTRUCTURE:</strong> ~${escapeHTML(String(item.critical_infra.proximityKm))} km from <u>${escapeHTML(item.critical_infra.name)}</u>.</div>` : ''}
-    ${item.cable_landing ? `<div class="d-callout"><strong>SUBMARINE CABLE LANDING STATION:</strong> ~${escapeHTML(String(item.cable_landing.proximityKm))} km from <u>${escapeHTML(item.cable_landing.name)}</u>.</div>` : ''}
+    ${item.kevMatches?.length ? `<div class="d-callout red"><strong>CISA KEV EXPLOITED CVE:</strong> ${item.kevMatches.map((k) => `${escapeHTML(k.cveID)} (${escapeHTML(k.vendorProject)})`).join(', ')}</div>` : ''}
+    ${item.critical_infra ? `<div class="d-callout red"><strong>CRITICAL INFRASTRUCTURE:</strong> ~${escapeHTML(String(item.critical_infra.proximityKm))} km from <u>${escapeHTML(item.critical_infra.name)}</u>.</div>` : ''}
+    ${item.strategic_port ? `<div class="d-callout"><strong>STRATEGIC PORT PROXIMITY:</strong> ~${escapeHTML(String(item.strategic_port.proximityKm))} km from <u>${escapeHTML(item.strategic_port.name)}</u>.</div>` : ''}
+    ${item.cable_landing ? `<div class="d-callout"><strong>SUBMARINE CABLE LANDING:</strong> ~${escapeHTML(String(item.cable_landing.proximityKm))} km from <u>${escapeHTML(item.cable_landing.name)}</u>.</div>` : ''}
     ${item.geopolitics ? `<div class="d-callout"><strong>STRATEGIC CORRIDOR:</strong> ~${escapeHTML(String(item.geopolitics.proximityKm))} km from <u>${escapeHTML(item.geopolitics.corridorName)}</u>.</div>` : ''}
     ${item.historical_context ? `<div class="d-callout amber"><strong>HISTORICAL CONTEXT (${escapeHTML(item.historical_context.regionName)}):</strong> ${escapeHTML(item.historical_context.summary || '')}</div>` : ''}
     ${item.cred && item.cred.score < 100 && item.cred.flags?.length ? `<div class="d-callout amber"><strong>CREDIBILITY (${item.cred.score}/100):</strong> ${escapeHTML(item.cred.flags.join(', '))}</div>` : ''}
-    ${item.video ? `<div class="d-media"><video controls autoplay muted loop src="${escapeHTML(item.video)}"></video></div>` : item.image ? `<div class="d-media"><img src="${escapeHTML(item.image)}" alt="Intel Media" loading="lazy" /></div>` : ''}
+    ${mediaHtml}
     <div style="display:flex;flex-wrap:wrap;gap:6px;">
       <button id="dos-pin" class="btn btn-sm btn-primary">Pin to Case</button>
-      <button id="dos-gdelt" class="btn btn-sm">GDELT Cross-Verify</button>
-      <a class="btn btn-sm" href="./graph.html?focus=${encodeURIComponent(item.id)}">Entity Graph</a>
-      <a class="btn btn-sm" href="./feed.html?focus=${encodeURIComponent(item.id)}">Triage Desk</a>
+      <button id="dos-rings" class="btn btn-sm">Range Rings</button>
+      <button id="dos-similar" class="btn btn-sm">Similar (Vector)</button>
+      <button id="dos-gdelt" class="btn btn-sm">GDELT</button>
+      ${item.image ? '<button id="dos-vision" class="btn btn-sm">AI Vision</button>' : ''}
       ${item.image ? '<button id="dos-exif" class="btn btn-sm">EXIF</button>' : ''}
-      <button id="dos-copy" class="btn btn-sm">Copy Coords</button>
+      <a class="btn btn-sm" href="./graph.html?focus=${encodeURIComponent(item.id)}">Graph</a>
+      <button id="dos-copy" class="btn btn-sm">Copy MGRS</button>
     </div>
-    <div id="dos-extra-out" class="d-exif hidden"></div>
-    <div style="padding:12px;border-radius:6px;background:var(--bg-app);border:1px solid var(--border-subtle);font-size:13px;line-height:1.6;">${safeDesc || 'No extended description provided.'}</div>
+
+    <div id="dos-extra-wrap" class="d-extra-wrap hidden">
+      <div class="d-extra-head">
+        <div>
+          <span id="dos-extra-title" class="mono" style="font-size:10.5px;font-weight:800;color:var(--cyan);">SAVED ANALYSIS</span>
+          <span id="dos-extra-time" class="mono muted" style="font-size:10px;margin-left:6px;"></span>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <button id="dos-extra-refresh" class="btn btn-sm" style="height:22px;font-size:10.5px;">Refresh</button>
+          <button id="dos-extra-clear" class="btn btn-sm btn-danger" style="height:22px;font-size:10.5px;">Clear</button>
+        </div>
+      </div>
+      <div id="dos-extra-tabs" class="d-extra-tabs hidden"></div>
+      <div id="dos-extra-out" class="d-exif"></div>
+    </div>
+
+    <div style="padding:12px;border-radius:6px;background:var(--bg-app);border:1px solid var(--border-subtle);font-size:13px;line-height:1.6;white-space:pre-wrap;">${safeDesc || 'No extended description provided.'}</div>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;">
+      ${extLinks.map((l) => `<a class="btn btn-ghost btn-sm" href="${l.url}" target="_blank" rel="noopener noreferrer">${escapeHTML(l.label)} &nearr;</a>`).join('')}
+    </div>
     <a class="btn btn-primary" href="${escapeHTML(item.link)}" target="_blank" rel="noopener noreferrer">Open Original Transmission &nearr;</a>
   `;
 
   drawer.classList.remove('hidden');
+  body.scrollTop = 0;
+
+  const imgEl = body.querySelector('#dos-media-img');
+  imgEl?.addEventListener('error', () => {
+    const wrap = imgEl.parentElement;
+    if (wrap) {
+      wrap.innerHTML = `<div class="mono muted" style="padding:12px;font-size:11px;text-align:center;">Remote image blocked direct embed by publisher. Use <strong>AI Vision</strong> or <strong>Open Original Transmission</strong>.</div>`;
+    }
+  });
+
+  // Persistent Dossier Tool State Manager
+  const extraWrap = body.querySelector('#dos-extra-wrap');
+  const extraTitle = body.querySelector('#dos-extra-title');
+  const extraTime = body.querySelector('#dos-extra-time');
+  const extraTabs = body.querySelector('#dos-extra-tabs');
+  const extraOut = body.querySelector('#dos-extra-out');
+  const extraRefreshBtn = body.querySelector('#dos-extra-refresh');
+  const extraClearBtn = body.querySelector('#dos-extra-clear');
+
+  let activeToolKey = null;
+
+  const renderSavedTabs = () => {
+    const rec = getDossierCache(item.id);
+    const savedKeys = rec?.tools ? Object.keys(rec.tools) : [];
+    if (savedKeys.length <= 1) {
+      extraTabs.classList.add('hidden');
+      extraTabs.innerHTML = '';
+      return;
+    }
+    extraTabs.classList.remove('hidden');
+    extraTabs.innerHTML = savedKeys.map((k) =>
+      `<button class="btn btn-sm ${k === activeToolKey ? 'btn-primary' : ''}" data-tk="${k}" style="height:22px;font-size:10px;">${escapeHTML(DOSSIER_TOOL_LABELS[k] || k)}</button>`
+    ).join('');
+    extraTabs.querySelectorAll('button').forEach((b) => {
+      b.addEventListener('click', () => showCachedTool(b.dataset.tk));
+    });
+  };
+
+  const showCachedTool = (toolKey, { scroll = false } = {}) => {
+    const saved = getDossierToolResult(item.id, toolKey);
+    if (!saved) return false;
+    activeToolKey = toolKey;
+    extraWrap.classList.remove('hidden');
+    extraTitle.textContent = (DOSSIER_TOOL_LABELS[toolKey] || toolKey).toUpperCase();
+    extraTime.textContent = saved.savedAt ? `Saved ${new Date(saved.savedAt).toLocaleTimeString()}` : '';
+    renderDossierToolPayload(extraOut, toolKey, saved);
+    renderSavedTabs();
+    if (scroll) extraWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return true;
+  };
+
+  const runTool = async (toolKey, { force = false } = {}) => {
+    if (!force && showCachedTool(toolKey, { scroll: true })) {
+      return;
+    }
+
+    activeToolKey = toolKey;
+    extraWrap.classList.remove('hidden');
+    extraTitle.textContent = (DOSSIER_TOOL_LABELS[toolKey] || toolKey).toUpperCase();
+    extraTime.textContent = 'Running...';
+    extraRefreshBtn.disabled = true;
+    extraWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    try {
+      if (toolKey === 'similar') {
+        extraOut.textContent = 'Querying Cloudflare Vectorize (bge-m3 multilingual embeddings)...';
+        const data = await fetchSimilarIntel(item.id);
+        const saved = saveDossierToolResult(item.id, 'similar', { matches: data?.matches || [], note: data?.note || '' });
+        renderDossierToolPayload(extraOut, 'similar', saved);
+        extraTime.textContent = `Saved ${new Date(saved.savedAt).toLocaleTimeString()}`;
+      } else if (toolKey === 'vision') {
+        extraOut.textContent = 'Running Multimodal IMINT inspection via Gemini Vision / Llama 3.2 Vision...';
+        const res = await analyzeImageVision({ imageUrl: item.image, context: `${item.title} (${item.loc.n})` });
+        const saved = saveDossierToolResult(item.id, 'vision', { text: `[IMINT ANALYSIS · ${res.provider}]\n\n${res.analysis}` });
+        renderDossierToolPayload(extraOut, 'vision', saved);
+        extraTime.textContent = `Saved ${new Date(saved.savedAt).toLocaleTimeString()}`;
+      } else if (toolKey === 'gdelt') {
+        const keywords = item.title.replace(/[^a-zA-Z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 4).slice(0, 4).join(' ');
+        extraOut.textContent = `Querying GDELT 2.0 press for: "${keywords}"...`;
+        const arts = await queryGdeltDoc(keywords || item.loc.n, 6);
+        const saved = saveDossierToolResult(item.id, 'gdelt', { articles: arts, text: 'No matching global GDELT articles found in recent window.' });
+        renderDossierToolPayload(extraOut, 'gdelt', saved);
+        extraTime.textContent = `Saved ${new Date(saved.savedAt).toLocaleTimeString()}`;
+      } else if (toolKey === 'exif') {
+        extraOut.textContent = `Parsing EXIF metadata from ${item.image}...`;
+        const data = window.exifr ? await exifr.parse(item.image) : null;
+        const text = data && Object.keys(data).length
+          ? JSON.stringify(data, null, 2)
+          : 'No EXIF metadata embedded (stripped by publisher or CORS restricted).';
+        const saved = saveDossierToolResult(item.id, 'exif', { text });
+        renderDossierToolPayload(extraOut, 'exif', saved);
+        extraTime.textContent = `Saved ${new Date(saved.savedAt).toLocaleTimeString()}`;
+      }
+      renderSavedTabs();
+    } catch (err) {
+      extraOut.textContent = `${DOSSIER_TOOL_LABELS[toolKey] || toolKey} failed: ${err.message}`;
+      extraTime.textContent = 'Error';
+    } finally {
+      extraRefreshBtn.disabled = false;
+    }
+  };
+
+  // Auto-restore saved AI analysis for this article across page reloads & browser restarts!
+  const cachedArticle = getDossierCache(item.id);
+  if (cachedArticle?.activeTool && cachedArticle.tools?.[cachedArticle.activeTool]) {
+    showCachedTool(cachedArticle.activeTool, { scroll: false });
+  }
+
+  extraRefreshBtn?.addEventListener('click', () => {
+    if (activeToolKey) runTool(activeToolKey, { force: true });
+  });
+
+  extraClearBtn?.addEventListener('click', () => {
+    if (!activeToolKey) return;
+    clearDossierToolResult(item.id, activeToolKey);
+    const nextCache = getDossierCache(item.id);
+    if (nextCache?.activeTool && nextCache.tools?.[nextCache.activeTool]) {
+      showCachedTool(nextCache.activeTool);
+    } else {
+      activeToolKey = null;
+      extraWrap.classList.add('hidden');
+      extraOut.textContent = '';
+    }
+    toast('Cleared cached analysis', 'ok');
+  });
 
   body.querySelector('#dos-pin')?.addEventListener('click', () => openPinToCaseModal(item));
+  body.querySelector('#dos-rings')?.addEventListener('click', () => plotRangeRings(item.loc.lat, item.loc.lng, item.loc.n));
   body.querySelector('#dos-copy')?.addEventListener('click', () => {
-    navigator.clipboard?.writeText(`${item.loc.lat.toFixed(5)}, ${item.loc.lng.toFixed(5)}`);
-    toast('Coordinates copied', 'ok');
+    navigator.clipboard?.writeText(`${coords.decimal} | MGRS ${coords.mgrs}`);
+    toast('Decimal + MGRS coordinates copied', 'ok');
   });
 
-  body.querySelector('#dos-gdelt')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    const out = body.querySelector('#dos-extra-out');
-    btn.disabled = true;
-    out.classList.remove('hidden');
-    const keywords = item.title.replace(/[^a-zA-Z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 4).slice(0, 4).join(' ');
-    out.textContent = `Querying GDELT 2.0 65-language press for: "${keywords}"...`;
-    try {
-      const arts = await queryGdeltDoc(keywords || item.loc.n, 6);
-      if (!arts.length) {
-        out.textContent = 'No matching global GDELT articles found in recent window.';
-      } else {
-        out.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:var(--cyan);">GDELT 2.0 CORROBORATING COVERAGE (${arts.length}):</div>` +
-          arts.map((a) => `<div style="margin-bottom:6px;"><a href="${escapeHTML(a.url)}" target="_blank" rel="noopener" style="color:var(--text-primary);">${escapeHTML(a.title)}</a><br><span class="muted">${escapeHTML(a.domain)} · ${escapeHTML(a.sourcecountry || '')}</span></div>`).join('');
-      }
-    } catch {
-      out.textContent = 'GDELT rate limit or network error — wait 5 seconds and try again.';
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  body.querySelector('#dos-exif')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    const out = body.querySelector('#dos-extra-out');
-    btn.disabled = true;
-    out.classList.remove('hidden');
-    out.textContent = `Parsing EXIF metadata from ${item.image}...`;
-    try {
-      const data = window.exifr ? await exifr.parse(item.image) : null;
-      out.textContent = data && Object.keys(data).length ? JSON.stringify(data, null, 2) : 'No EXIF metadata embedded (stripped by publisher or CORS restricted).';
-    } catch {
-      out.textContent = 'Remote host blocked CORS binary read. Download image and inspect in OSINT Workbench.';
-    } finally {
-      btn.disabled = false;
-    }
-  });
+  body.querySelector('#dos-similar')?.addEventListener('click', () => runTool('similar', { force: false }));
+  body.querySelector('#dos-vision')?.addEventListener('click', () => runTool('vision', { force: false }));
+  body.querySelector('#dos-gdelt')?.addEventListener('click', () => runTool('gdelt', { force: false }));
+  body.querySelector('#dos-exif')?.addEventListener('click', () => runTool('exif', { force: false }));
 }
 
 // --- Spatial Drawing (Distance & Geofence) ---
@@ -1019,6 +1501,7 @@ function clearDrawings() {
   map?.getSource('draw-src')?.setData(drawGeoJSON);
   document.getElementById('geo-gf-banner').classList.add('hidden');
   document.getElementById('geo-ms-banner').classList.add('hidden');
+  clearRangeRings();
   applyMapFilters();
 }
 
@@ -1029,30 +1512,21 @@ function checkGeofenceBreaches(items) {
   document.getElementById('geo-gf-banner').classList.add('geo-banner-breach');
   document.getElementById('geo-gf-text').textContent = `BREACH: ${fresh.length} NEW EVENT(S) IN GEOFENCE`;
   toast(`Geofence Breach: ${fresh[0].title}`, 'err');
-  if (getSettings().audioAlert) {
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const o = ctx.createOscillator();
-      o.frequency.value = 920;
-      o.connect(ctx.destination);
-      o.start();
-      o.stop(ctx.currentTime + 0.22);
-    } catch {}
-  }
 }
 
-function showPopup(lngLat, title, html, accentColor = 'var(--brand)') {
-  activePopup?.remove();
-  activePopup = new maplibregl.Popup({ offset: 12 })
-    .setLngLat(lngLat)
-    .setHTML(`<div class="mono" style="font-size:11px;font-weight:800;color:${accentColor};margin-bottom:6px;letter-spacing:0.5px;">${escapeHTML(title)}</div><div style="font-size:12px;line-height:1.45;max-height:260px;overflow-y:auto;">${html}</div>`)
-    .addTo(map);
+function showPopup(lngLat, title, html, accentColor = 'var(--brand)', onMount = null) {
+  clearPopup();
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = `<div class="mono" style="font-size:11px;font-weight:800;color:${accentColor};margin-bottom:6px;letter-spacing:0.5px;">${escapeHTML(title)}</div><div style="font-size:12px;line-height:1.45;max-height:270px;overflow-y:auto;">${html}</div>`;
+  wrapper.addEventListener('click', (ev) => ev.stopPropagation());
+  if (typeof onMount === 'function') onMount(wrapper);
+  activePopup = new maplibregl.Popup({ offset: 12, closeOnClick: false }).setLngLat(lngLat).setDOMContent(wrapper).addTo(map);
 }
 
-// --- Bootstrap Multi-Domain GEOINT Page ---
 async function init() {
   await bootEnterprisePage({ pageId: 'map', title: 'GEOINT Operations Center', fullBleed: true });
-
+syncMapBasemapWithTheme(getThemeConfig());
+window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.detail));
   map = new maplibregl.Map({
     container: 'geo-map',
     style: buildBasemapStyle(prefs.basemap),
@@ -1069,11 +1543,22 @@ async function init() {
     try { map.setProjection({ type: prefs.projection === 'globe' ? 'globe' : 'mercator' }); } catch {}
     registerLayers();
     syncIntelToMap();
+    tryPendingFocus();
   });
-  map.on('load', () => { styleReady = true; syncIntelToMap(); });
+  map.on('load', () => {
+    styleReady = true;
+    syncIntelToMap();
+    tryPendingFocus();
+  });
 
   map.on('mousemove', (e) => {
-    document.getElementById('geo-coords').textContent = `LAT ${e.lngLat.lat.toFixed(4)} | LNG ${e.lngLat.lng.toFixed(4)} · Z ${map.getZoom().toFixed(1)}`;
+    lastCursorPos = { lat: e.lngLat.lat, lng: e.lngLat.lng };
+    updateCoordReadout();
+  });
+
+  document.getElementById('geo-coords')?.addEventListener('click', () => {
+    coordMode = coordMode === 'dec' ? 'mgrs' : coordMode === 'mgrs' ? 'dms' : 'dec';
+    updateCoordReadout();
   });
 
   map.on('moveend', () => {
@@ -1084,15 +1569,31 @@ async function init() {
     if (prefs.layers.flights) refreshViewportFlights();
   });
 
-  map.on('click', (e) => { if (!drawMode) return; drawPts.push([e.lngLat.lng, e.lngLat.lat]); updateDrawPreview(); });
+  const clickable = [
+    'intel-clusters', 'intel-points', 'intel-point-count', 'theaters-fill',
+    'tac-airbases-layer', 'army-bases-layer', 'ports-pts',
+    'plants-pts', 'airbases-pts', 'landings-pts', 'cables-line',
+    'sat-pts', 'flights-pts', 'mil-flights-pts', 'usgs-pts', 'eonet-pts'
+  ];
+
+  // Global Map Click: Handle Drawing OR Auto-Close Open Dossier (and popup on empty map)
+  map.on('click', (e) => {
+    if (drawMode) {
+      drawPts.push([e.lngLat.lng, e.lngLat.lat]);
+      updateDrawPreview();
+      return;
+    }
+    const intelLayers = ['intel-points', 'intel-point-count'].filter((lid) => map.getLayer(lid));
+    const intelHits = intelLayers.length ? map.queryRenderedFeatures(e.point, { layers: intelLayers }) : [];
+    const allInteractive = clickable.filter((lid) => map.getLayer(lid));
+    const anyHits = allInteractive.length ? map.queryRenderedFeatures(e.point, { layers: allInteractive }) : [];
+
+    if (!intelHits.length) {
+      closeDossier({ alsoClosePointPopup: anyHits.length === 0 });
+    }
+  });
   map.on('dblclick', (e) => { if (!drawMode) return; e.preventDefault(); finishDraw(); });
 
-  const clickable = [
-    'intel-clusters', 'intel-points', 'theaters-fill',
-    'tac-airbases-layer', 'army-bases-layer',
-    'plants-pts', 'airbases-pts', 'landings-pts', 'cables-line',
-    'sat-pts', 'flights-pts', 'usgs-pts', 'eonet-pts'
-  ];
   clickable.forEach((lid) => {
     map.on('mouseenter', lid, () => { if (!drawMode) map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', lid, () => { if (!drawMode) map.getCanvas().style.cursor = ''; });
@@ -1100,6 +1601,7 @@ async function init() {
 
   map.on('click', 'intel-clusters', async (e) => {
     if (drawMode) return;
+    closeDossier({ alsoClosePointPopup: true });
     const f = e.features?.[0];
     if (!f) return;
     try {
@@ -1108,29 +1610,19 @@ async function init() {
     } catch {}
   });
 
-  map.on('click', 'intel-points', (e) => {
+  // Clicking an Intel Pin (Single OR Multi-News): Opens Point List Popup (if 2+) AND Full Intel Dossier + Highlights in Both Lists
+  const onIntelPointClick = (e) => {
     if (drawMode) return;
     const f = e.features?.[0];
     if (!f) return;
     const ids = JSON.parse(f.properties.ids || '[]');
-    if (ids.length === 1) return focusIntel(ids[0]);
+    if (!ids.length) return;
+    const pickId = ids.includes(selectedId) ? selectedId : ids[0];
+    focusIntel(pickId, { openPopup: ids.length > 1, fly: false });
+  };
+  map.on('click', 'intel-points', onIntelPointClick);
+  map.on('click', 'intel-point-count', onIntelPointClick);
 
-    const items = ids.map((id) => store.intel.find((n) => n.id === id)).filter(Boolean);
-    const box = document.createElement('div');
-    box.innerHTML = `<div class="mono" style="font-size:11px;font-weight:700;color:var(--brand);margin-bottom:7px;">${escapeHTML(f.properties.locName)} · ${items.length} EVENTS</div><div style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:7px;"></div>`;
-    const listEl = box.children[1];
-    items.forEach((it) => {
-      const row = document.createElement('div');
-      row.style.cssText = 'padding-left:8px;border-left:2px solid var(--brand);cursor:pointer;';
-      row.innerHTML = `<div style="font-size:12px;font-weight:600;">${escapeHTML(it.title)}</div><div class="mono muted" style="font-size:10px;">${escapeHTML(it.source)} · ${escapeHTML(it.displayDate)}</div>`;
-      row.addEventListener('click', () => { activePopup?.remove(); focusIntel(it.id); });
-      listEl.appendChild(row);
-    });
-    activePopup?.remove();
-    activePopup = new maplibregl.Popup({ offset: 10 }).setLngLat(f.geometry.coordinates).setDOMContent(box).addTo(map);
-  });
-
-  // Curated Tactical Airbase Click (Shows all co-located units at that airfield)
   map.on('click', 'tac-airbases-layer', (e) => {
     if (drawMode) return;
     const hits = map.queryRenderedFeatures(e.point, { layers: ['tac-airbases-layer'] });
@@ -1155,11 +1647,13 @@ async function init() {
       `);
     });
     const lead = hits[0].properties;
-    const header = cards.length > 1 ? `TACTICAL AIRBASE HUB (${cards.length} UNITS)` : (lead.isCivil ? 'CIVIL AVIATION HUB' : 'TACTICAL AIRBASE');
-    showPopup(e.lngLat, header, cards.join(''), lead.isCivil ? '#A855F7' : '#F43F5E');
+    const [lng, lat] = hits[0].geometry.coordinates;
+    const html = `${cards.join('')}<button class="btn btn-sm btn-primary pop-ring-btn" style="width:100%;margin-top:6px;">Plot Combat Range Rings (50–1500 km)</button>`;
+    showPopup(e.lngLat, cards.length > 1 ? `TACTICAL AIRBASE HUB (${cards.length} UNITS)` : (lead.isCivil ? 'CIVIL AVIATION HUB' : 'TACTICAL AIRBASE'), html, lead.isCivil ? '#A855F7' : '#F43F5E', (el) => {
+      el.querySelector('.pop-ring-btn')?.addEventListener('click', () => { clearPopup(); plotRangeRings(lat, lng, lead.name); });
+    });
   });
 
-  // Curated Army & Ground Command Click (Shows Operator, Foreign Detachment & Intel Details)
   map.on('click', 'army-bases-layer', (e) => {
     if (drawMode) return;
     const hits = map.queryRenderedFeatures(e.point, { layers: ['army-bases-layer'] });
@@ -1184,8 +1678,28 @@ async function init() {
         </div>
       `);
     });
-    const header = cards.length > 1 ? `GROUND COMMANDS (${cards.length} INSTALLATIONS)` : 'ARMY & MILITARY COMMAND';
-    showPopup(e.lngLat, header, cards.join(''), '#10B981');
+    const lead = hits[0].properties;
+    const [lng, lat] = hits[0].geometry.coordinates;
+    const html = `${cards.join('')}<button class="btn btn-sm btn-primary pop-ring-btn" style="width:100%;margin-top:6px;">Plot Tactical Range Rings (50–1500 km)</button>`;
+    showPopup(e.lngLat, cards.length > 1 ? `GROUND COMMANDS (${cards.length})` : 'ARMY & MILITARY COMMAND', html, '#10B981', (el) => {
+      el.querySelector('.pop-ring-btn')?.addEventListener('click', () => { clearPopup(); plotRangeRings(lat, lng, lead.name); });
+    });
+  });
+
+  map.on('click', 'ports-pts', (e) => {
+    const f = e.features?.[0];
+    if (!f) return;
+    const p = f.properties;
+    const [lng, lat] = f.geometry.coordinates;
+    const html = `Country: <strong>${escapeHTML(p.country || '--')}</strong><br>Water Body: ${escapeHTML(p.water || '--')}<br>Harbor Size: ${escapeHTML(p.size || '--')} · Type: ${escapeHTML(p.type || '--')}${p.drydock ? `<br>Dry Dock: ${escapeHTML(p.drydock)}` : ''}<button class="btn btn-sm pop-ring-btn" style="width:100%;margin-top:7px;">Plot Maritime Range Rings</button>`;
+    showPopup(e.lngLat, `STRATEGIC PORT: ${p.name}`, html, '#38BDF8', (el) => {
+      el.querySelector('.pop-ring-btn')?.addEventListener('click', () => { clearPopup(); plotRangeRings(lat, lng, p.name); });
+    });
+  });
+
+  map.on('click', 'mil-flights-pts', (e) => {
+    const p = e.features?.[0]?.properties;
+    if (p) showPopup(e.lngLat, `MILITARY AIRCRAFT: ${p.callsign}`, `ICAO Hex: ${escapeHTML(p.hex)}<br>Type: <strong>${escapeHTML(p.type)}</strong> · ${escapeHTML(p.desc)}<br>Altitude: ${p.altFt} ft · Speed: ${p.speedKts} kts · Hdg: ${p.heading}°${p.squawk ? `<br>Squawk: ${escapeHTML(p.squawk)}` : ''}`, '#F97316');
   });
 
   map.on('click', 'theaters-fill', (e) => {
@@ -1217,7 +1731,7 @@ async function init() {
   });
   map.on('click', 'flights-pts', (e) => {
     const p = e.features?.[0]?.properties;
-    if (p) showPopup(e.lngLat, `AIRCRAFT: ${p.callsign}`, `ICAO24: ${escapeHTML(p.icao24)}<br>Origin: ${escapeHTML(p.country)}<br>Altitude: ${p.altitudeM} m · Speed: ${p.speedKts} kts<br>Heading: ${p.heading}°${p.squawk ? ` · Squawk: ${escapeHTML(p.squawk)}` : ''}`, '#38BDF8');
+    if (p) showPopup(e.lngLat, `AIRCRAFT: ${p.callsign}`, `ICAO24: ${escapeHTML(p.icao24)}<br>Origin: ${escapeHTML(p.country)}<br>Altitude: ${p.altitudeM} m · Speed: ${p.speedKts} kts<br>Heading: ${p.heading}°`, '#38BDF8');
   });
   map.on('click', 'usgs-pts', (e) => {
     const p = e.features?.[0]?.properties;
@@ -1257,6 +1771,30 @@ async function init() {
   popBtn.addEventListener('click', (e) => { e.stopPropagation(); pop.classList.toggle('hidden'); popBtn.classList.toggle('active', !pop.classList.contains('hidden')); });
   document.addEventListener('click', (e) => { if (!pop.contains(e.target) && !popBtn.contains(e.target)) { pop.classList.add('hidden'); popBtn.classList.remove('active'); } });
 
+  const gibsModeEl = document.getElementById('gibs-mode-select');
+  const gibsDateEl = document.getElementById('gibs-date-input');
+  const gibsOpEl = document.getElementById('gibs-opacity');
+  gibsModeEl.value = prefs.gibsMode;
+  gibsDateEl.value = prefs.gibsDate;
+  gibsOpEl.value = String(Math.round(prefs.gibsOpacity * 100));
+
+  gibsModeEl.addEventListener('change', (e) => {
+    prefs.gibsMode = e.target.value;
+    savePrefs();
+    if (prefs.layers.gibs) addOrUpdateGibsLayer();
+  });
+  gibsDateEl.addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    prefs.gibsDate = e.target.value;
+    savePrefs();
+    if (prefs.layers.gibs) addOrUpdateGibsLayer();
+  });
+  gibsOpEl.addEventListener('input', (e) => {
+    prefs.gibsOpacity = Number(e.target.value) / 100;
+    savePrefs();
+    if (styleReady && map.getLayer('gibs-layer')) map.setPaintProperty('gibs-layer', 'raster-opacity', prefs.gibsOpacity);
+  });
+
   const satSel = document.getElementById('sat-group-select');
   satSel.value = prefs.satGroup;
   satSel.addEventListener('change', (e) => {
@@ -1283,6 +1821,7 @@ async function init() {
   document.getElementById('btn-geo-clear').addEventListener('click', clearDrawings);
   document.getElementById('btn-gf-clear').addEventListener('click', clearDrawings);
   document.getElementById('btn-ms-clear').addEventListener('click', clearDrawings);
+  document.getElementById('btn-ring-clear').addEventListener('click', clearRangeRings);
   document.getElementById('btn-geo-zin').addEventListener('click', () => map.zoomIn());
   document.getElementById('btn-geo-zout').addEventListener('click', () => map.zoomOut());
   document.getElementById('btn-geo-north').addEventListener('click', () => map.easeTo({ bearing: 0, pitch: 0 }));
@@ -1299,10 +1838,7 @@ async function init() {
   });
   if (window.innerWidth <= 860) expBtn.classList.remove('hidden');
 
-  document.getElementById('btn-dos-close').addEventListener('click', () => {
-    document.getElementById('geo-dossier').classList.add('hidden');
-    selectedId = null;
-  });
+  document.getElementById('btn-dos-close').addEventListener('click', () => closeDossier({ alsoClosePointPopup: false }));
 
   document.getElementById('geo-search').addEventListener('input', (e) => { searchQ = e.target.value; applyMapFilters(); });
   document.getElementById('geo-cat-select').addEventListener('change', (e) => { catFilter = e.target.value; applyMapFilters(); });
@@ -1315,7 +1851,6 @@ async function init() {
     });
   });
 
-  // Timeline Scrubber & Play/Pause
   const slider = document.getElementById('geo-tl-slider');
   const tlLabel = document.getElementById('geo-tl-label');
   const playBtn = document.getElementById('btn-tl-play');
@@ -1352,13 +1887,11 @@ async function init() {
     lastKnownIds = new Set(items.map((n) => n.id));
     populateCategorySelect();
     applyMapFilters();
+    tryPendingFocus();
   };
 
   onData('intel:updated', refreshFromStore);
   refreshFromStore(store.intel);
-
-  const focusId = new URLSearchParams(location.search).get('focus');
-  if (focusId) setTimeout(() => focusIntel(focusId), 450);
 
   window.addEventListener('resize', () => map?.resize());
 }

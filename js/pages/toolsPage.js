@@ -1,545 +1,741 @@
-import { getCases, saveCases } from '../core/db.js';
-import { bootEnterprisePage, store, escapeHTML, toast } from '../core/engine.js';
 import {
-  loadCisaKev,
-  fetchIodaCountryOutages,
-  queryGdeltDoc,
+  bootEnterprisePage,
+  escapeHTML,
+  toast
+} from '../core/engine.js';
+import {
   queryCloudflareDoH,
   queryRDAP,
-  queryReliefWeb,
-  queryAbuseChIOC
+  queryShodanInternetDB,
+  queryCrtSh,
+  queryNetlasWorker,
+  queryAbuseChIOC,
+  searchSanctionsLocal,
+  loadSanctionsIndex,
+  loadCisaKev,
+  queryCloudflareRadar,
+  fetchIodaCountryOutages,
+  fetchNoaaSpaceWeather,
+  analyzeImageVision,
+  queryGdeltDoc,
+  queryReliefWeb
 } from '../core/feeds.js';
 import {
-  isWebGPUSupported,
-  runNeuralNER,
-  runSemanticDeduplication,
-  generateNeuralSummary
-} from '../core/neuralAI.js';
+  formatTacticalCoords,
+  getExternalGeointLinks,
+  computeSolarChronolocation,
+  findMatchingSunTimes
+} from '../core/tacticalTools.js';
+import {
+  getWorkbenchCache,
+  saveWorkbenchCache,
+  clearWorkbenchCache
+} from '../core/aiCache.js';
 
-let lastExtractedIOCs = [];
-let kevVulns = [];
+let lastReconRaw = '';
+let lastReconAction = null;
+let lastTeleAction = null;
+let lastImintAction = null;
+let lastPressAction = null;
 
-// --- Tab Switcher ---
-function bindTabs() {
-  document.querySelectorAll('#tool-tabs .tool-tab').forEach((btn) => {
+let uploadedFile = null;
+let uploadedBase64 = '';
+let uploadedMime = 'image/jpeg';
+
+const SANCTION_LABELS = {
+  P: 'Person',
+  O: 'Organization',
+  C: 'Company',
+  L: 'Legal Entity',
+  V: 'Vessel',
+  A: 'Aircraft'
+};
+
+function fmtSaved(ts) {
+  return ts ? `Saved ${new Date(ts).toLocaleString()}` : '';
+}
+
+function wireTabs() {
+  const buttons = document.querySelectorAll('#wb-tabs button');
+  const cards = document.querySelectorAll('[data-group]');
+  buttons.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const target = btn.dataset.tab;
-      document.querySelectorAll('#tool-tabs .tool-tab').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.tool-panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(`panel-${target}`)?.classList.add('active');
-      if (target === 'signals' && !kevVulns.length) loadKevUI(false);
+      const tab = btn.dataset.tab;
+      buttons.forEach((b) => b.classList.remove('btn-primary'));
+      btn.classList.add('btn-primary');
+      cards.forEach((c) => {
+        c.classList.toggle('hidden', tab !== 'all' && c.dataset.group !== tab);
+      });
     });
   });
 }
 
-// --- 1. EXIF Forensics ---
-async function runExif(source) {
-  const out = document.getElementById('exif-output');
-  const sum = document.getElementById('exif-summary');
-  sum.innerHTML = '';
-  out.textContent = 'Parsing binary EXIF/IPTC/GPS headers...';
+// =========================================================================
+// 1. NETWORK & INFRASTRUCTURE RECON (PERSISTENT CACHE + REFRESH / CLEAR)
+// =========================================================================
+function wireReconTools() {
+  const targetIn = document.getElementById('recon-target');
+  const wrap = document.getElementById('recon-wrap');
+  const titleEl = document.getElementById('recon-meta-title');
+  const timeEl = document.getElementById('recon-meta-time');
+  const box = document.getElementById('recon-out');
+  const refreshBtn = document.getElementById('btn-recon-refresh');
 
-  try {
-    const data = window.exifr ? await exifr.parse(source, true) : null;
-    if (!data || !Object.keys(data).length) {
-      out.textContent = 'No EXIF metadata present in this image (stripped or unsupported format).';
+  const renderReconState = (entry) => {
+    if (!entry) {
+      wrap.classList.add('hidden');
+      box.textContent = '';
+      lastReconRaw = '';
+      lastReconAction = null;
       return;
     }
-    const tags = [];
-    if (data.Make || data.Model) tags.push(`<span class="tag tag-brand">DEVICE: ${escapeHTML(`${data.Make || ''} ${data.Model || ''}`.trim())}</span>`);
-    if (data.DateTimeOriginal) tags.push(`<span class="tag tag-cyan">CAPTURED: ${escapeHTML(String(data.DateTimeOriginal))}</span>`);
-    if (typeof data.latitude === 'number' && typeof data.longitude === 'number') {
-      tags.push(`<a class="tag tag-critical" style="text-decoration:none;" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${data.latitude}&mlon=${data.longitude}#map=14/${data.latitude}/${data.longitude}">GPS: ${data.latitude.toFixed(5)}, ${data.longitude.toFixed(5)} &nearr;</a>`);
-    }
-    sum.innerHTML = tags.join('');
-    out.textContent = JSON.stringify(data, null, 2);
-    toast('EXIF metadata extracted', 'ok');
-  } catch (err) {
-    out.textContent = `Could not inspect image: ${err?.message || 'CORS blocked or invalid image file.'}`;
-  }
-}
+    lastReconAction = entry.action || null;
+    lastReconRaw = entry.raw || '';
+    if (entry.target && !targetIn.value.trim()) targetIn.value = entry.target;
+    wrap.classList.remove('hidden');
+    titleEl.textContent = entry.title || 'SAVED RECON';
+    timeEl.textContent = fmtSaved(entry.savedAt);
+    box.textContent = lastReconRaw;
+  };
 
-// --- 2. IOC Extractor & Defanger ---
-function extractIOCs(text) {
-  const refanged = text.replace(/hxxps?/gi, (m) => m.toLowerCase().replace('xx', 'tt')).replace(/\[\.\]/g, '.');
-  const uniq = (arr) => Array.from(new Set(arr || []));
+  const runReconAction = async (action, triggerBtn = null) => {
+    const val = targetIn.value.trim();
+    if (!val) return toast('Enter an IPv4 address, domain, or query first', 'err');
 
-  const ipv4 = uniq(refanged.match(/\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g));
-  const urls = uniq(refanged.match(/https?:\/\/[^\s"'<>]+/gi));
-  const emails = uniq(refanged.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g));
-  const domains = uniq(refanged.match(/\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|gov|mil|edu|io|co|in|ru|cn|ir|il|uk|de|fr|ua|xyz|info|biz|top)\b/gi));
-  const sha256 = uniq(refanged.match(/\b[a-fA-F0-9]{64}\b/g));
-  const sha1 = uniq(refanged.match(/\b[a-fA-F0-9]{40}\b/g));
-  const md5 = uniq(refanged.match(/\b[a-fA-F0-9]{32}\b/g));
-  const cves = uniq(refanged.match(/\bCVE-\d{4}-\d{4,7}\b/gi));
+    lastReconAction = action;
+    if (triggerBtn) triggerBtn.disabled = true;
+    refreshBtn.disabled = true;
+    wrap.classList.remove('hidden');
+    timeEl.textContent = 'Running...';
 
-  lastExtractedIOCs = [
-    ...ipv4.map((v) => ({ type: 'IP', value: v })),
-    ...domains.map((v) => ({ type: 'DOMAIN', value: v })),
-    ...sha256.map((v) => ({ type: 'HASH', value: v })),
-    ...sha1.map((v) => ({ type: 'HASH', value: v })),
-    ...md5.map((v) => ({ type: 'HASH', value: v }))
-  ];
-
-  const sections = [
-    ['IPv4 Addresses', ipv4], ['Domains', domains], ['URLs', urls], ['Emails', emails],
-    ['CVEs', cves], ['SHA-256 Hashes', sha256], ['SHA-1 Hashes', sha1], ['MD5 Hashes', md5]
-  ];
-  const lines = [];
-  sections.forEach(([label, arr]) => {
-    if (arr.length) {
-      lines.push(`=== ${label} (${arr.length}) ===`);
-      arr.forEach((v) => lines.push(`  ${v}`));
-      lines.push('');
-    }
-  });
-  document.getElementById('ioc-results').textContent = lines.length ? lines.join('\n') : 'No standard IOCs detected in input text.';
-}
-
-// --- 3. Live Technical Recon (Cloudflare DoH + RDAP + abuse.ch ThreatFox) ---
-function bindReconTools() {
-  const targetEl = document.getElementById('recon-target');
-  const dnsOut = document.getElementById('recon-dns-out');
-  const rdapOut = document.getElementById('recon-rdap-out');
-
-  document.getElementById('btn-recon-dns').addEventListener('click', async () => {
-    const t = targetEl.value.trim();
-    if (!t) return toast('Enter a domain to resolve', 'err');
-    dnsOut.textContent = `Resolving DNS via Cloudflare 1.1.1.1 DoH for ${t}...`;
     try {
-      const res = await queryCloudflareDoH(t);
-      const lines = [`DOMAIN: ${res.domain}`, ''];
-      Object.entries(res.records).forEach(([type, list]) => {
-        lines.push(`[${type}] (${list.length})`);
-        if (!list.length) lines.push('  (none)');
-        else list.forEach((r) => lines.push(`  ${r.data}  (TTL ${r.ttl}s)`));
-        lines.push('');
-      });
-      dnsOut.textContent = lines.join('\n');
+      let title = '';
+      let payload = null;
+
+      if (action === 'shodan') {
+        title = `SHODAN INTERNETDB — ${val}`;
+        titleEl.textContent = title;
+        box.textContent = `Querying open ports, CPEs & CVEs for ${val}...`;
+        payload = await queryShodanInternetDB(val);
+      } else if (action === 'dns') {
+        title = `DNS + RDAP — ${val}`;
+        titleEl.textContent = title;
+        box.textContent = `Resolving Cloudflare DoH & RDAP registration for ${val}...`;
+        const isIP = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) || val.includes(':');
+        const [dns, rdap] = await Promise.allSettled([
+          isIP ? Promise.resolve({ note: 'Skipped DoH for raw IP' }) : queryCloudflareDoH(val),
+          queryRDAP(val)
+        ]);
+        payload = {
+          dns: dns.status === 'fulfilled' ? dns.value : { error: dns.reason?.message },
+          rdap: rdap.status === 'fulfilled'
+            ? {
+                handle: rdap.value.handle,
+                name: rdap.value.ldhName || rdap.value.name,
+                country: rdap.value.country,
+                status: rdap.value.status,
+                events: rdap.value.events,
+                nameservers: (rdap.value.nameservers || []).map((n) => n.ldhName)
+              }
+            : { error: rdap.reason?.message }
+        };
+      } else if (action === 'crt') {
+        titleEl.textContent = `CRT.SH — ${val}`;
+        box.textContent = `Enumerating subdomains for ${val}...`;
+        const data = await queryCrtSh(val);
+        title = `CRT.SH — ${data.count} SUBDOMAINS (${val})`;
+        payload = data;
+      } else if (action === 'netlas') {
+        const q = val.includes(':') ? val : (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) ? `ip:${val}` : `host:${val}`);
+        titleEl.textContent = `NETLAS.IO — ${q}`;
+        box.textContent = `Querying Netlas Worker proxy for "${q}"...`;
+        const data = await queryNetlasWorker(q, 'responses');
+        const compact = (data?.items || []).slice(0, 15).map((it) => ({
+          ip: it.data?.ip,
+          host: it.data?.host,
+          port: it.data?.port,
+          protocol: it.data?.protocol,
+          title: it.data?.http?.title,
+          server: it.data?.http?.headers?.server?.[0],
+          geo: it.data?.geo?.country
+        }));
+        title = `NETLAS.IO (${compact.length} / ${data?.took ?? 0}ms)`;
+        payload = compact.length ? compact : data;
+      } else if (action === 'ioc') {
+        title = `THREATFOX IOC — ${val}`;
+        titleEl.textContent = title;
+        box.textContent = `Querying abuse.ch ThreatFox for ${val}...`;
+        payload = await queryAbuseChIOC(val);
+      }
+
+      const raw = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+      const saved = saveWorkbenchCache('recon', { action, target: val, title, raw });
+      renderReconState(saved);
     } catch (err) {
-      dnsOut.textContent = `DNS query failed: ${err.message}`;
+      titleEl.textContent = `${action.toUpperCase()} ERROR`;
+      timeEl.textContent = 'Error';
+      box.textContent = err.message;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+      refreshBtn.disabled = false;
     }
+  };
+
+  document.getElementById('btn-recon-shodan')?.addEventListener('click', (e) => runReconAction('shodan', e.currentTarget));
+  document.getElementById('btn-recon-dns')?.addEventListener('click', (e) => runReconAction('dns', e.currentTarget));
+  document.getElementById('btn-recon-crt')?.addEventListener('click', (e) => runReconAction('crt', e.currentTarget));
+  document.getElementById('btn-recon-netlas')?.addEventListener('click', (e) => runReconAction('netlas', e.currentTarget));
+  document.getElementById('btn-recon-ioc')?.addEventListener('click', (e) => runReconAction('ioc', e.currentTarget));
+
+  refreshBtn?.addEventListener('click', () => {
+    if (lastReconAction) runReconAction(lastReconAction, refreshBtn);
   });
 
-  document.getElementById('btn-recon-rdap').addEventListener('click', async () => {
-    const t = targetEl.value.trim();
-    if (!t) return toast('Enter a domain or IP address', 'err');
-    rdapOut.textContent = `Querying RDAP.org registration record for ${t}...`;
-    try {
-      const data = await queryRDAP(t);
-      const summary = {
-        handle: data.handle || data.ldhName || t,
-        name: data.name || data.ldhName,
-        country: data.country || null,
-        status: data.status || [],
-        events: (data.events || []).map((e) => `${e.eventAction}: ${e.eventDate}`),
-        nameservers: (data.nameservers || []).map((n) => n.ldhName)
-      };
-      rdapOut.textContent = JSON.stringify(summary, null, 2);
-    } catch (err) {
-      rdapOut.textContent = `RDAP lookup failed: ${err.message}`;
-    }
+  document.getElementById('btn-recon-clear')?.addEventListener('click', () => {
+    clearWorkbenchCache('recon');
+    renderReconState(null);
+    toast('Recon output cleared', 'ok');
   });
 
-  document.getElementById('btn-recon-tf').addEventListener('click', async () => {
-    const t = targetEl.value.trim();
-    if (!t) return toast('Enter an IP, domain, URL, or hash', 'err');
-    rdapOut.textContent = `Querying abuse.ch ThreatFox for "${t}"...`;
-    try {
-      const res = await queryAbuseChIOC(t);
-      rdapOut.textContent = JSON.stringify(res, null, 2);
-    } catch (err) {
-      rdapOut.textContent = `ThreatFox error: ${err.message}`;
-    }
+  document.getElementById('btn-recon-copy')?.addEventListener('click', () => {
+    if (!lastReconRaw) return toast('Run a recon query first', 'err');
+    navigator.clipboard?.writeText(lastReconRaw);
+    toast('Recon JSON copied to clipboard', 'ok');
   });
+
+  // Restore saved Recon result
+  const cached = getWorkbenchCache('recon');
+  if (cached) renderReconState(cached);
 }
 
-// --- 4. SunCalc Shadow Chronolocation ---
-function runChronolocation() {
-  if (!window.SunCalc) return toast('SunCalc library not loaded', 'err');
-  const lat = Number(document.getElementById('ch-lat').value);
-  const lng = Number(document.getElementById('ch-lng').value);
-  const dateStr = document.getElementById('ch-date').value;
-  const targetAz = document.getElementById('ch-az').value !== '' ? Number(document.getElementById('ch-az').value) : null;
-  const targetRatio = document.getElementById('ch-ratio').value !== '' ? Number(document.getElementById('ch-ratio').value) : null;
+// =========================================================================
+// 2. OPENSANCTIONS & CISA KEV WATCHLISTS
+// =========================================================================
+async function wireSanctionsAndKev() {
+  const sancIn = document.getElementById('sanc-q');
+  const sancOut = document.getElementById('sanc-out');
+  const sancTag = document.getElementById('sanc-count-tag');
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !dateStr) return toast('Enter valid coordinates and date', 'err');
+  loadSanctionsIndex().then(({ list }) => {
+    if (sancTag) sancTag.textContent = `${list.length.toLocaleString()} Entities`;
+  });
 
-  const baseDate = new Date(`${dateStr}T12:00:00Z`);
-  const times = SunCalc.getTimes(baseDate, lat, lng);
-  const fmt = (d) => d && !isNaN(d)
-    ? `${d.toISOString().slice(11, 16)} UTC (${d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })} IST)`
-    : '--';
-
-  const lines = [
-    `LOCATION: ${lat.toFixed(4)}, ${lng.toFixed(4)} | DATE: ${dateStr}`,
-    `Sunrise:    ${fmt(times.sunrise)}`,
-    `Solar Noon: ${fmt(times.solarNoon)}`,
-    `Sunset:     ${fmt(times.sunset)}`,
-    ''
-  ];
-
-  // Scan every 10 minutes across the UTC day to find best chronolocation match
-  let bestMatch = null;
-  let bestErr = Infinity;
-  const hourly = [];
-
-  for (let mins = 0; mins < 1440; mins += 10) {
-    const dt = new Date(Date.parse(`${dateStr}T00:00:00Z`) + mins * 60000);
-    const pos = SunCalc.getPosition(dt, lat, lng);
-    const elevDeg = pos.altitude * (180 / Math.PI);
-    if (elevDeg <= 1) continue;
-
-    // SunCalc azimuth is measured from South (+West). Convert to Compass True North (0=N, 90=E, 180=S, 270=W)
-    const sunAz = ((pos.azimuth * 180 / Math.PI) + 180 + 360) % 360;
-    const shadowAz = (sunAz + 180) % 360;
-    const shadowRatio = 1 / Math.tan(pos.altitude);
-
-    if (mins % 60 === 0) {
-      hourly.push(`  ${dt.toISOString().slice(11, 16)} UTC  |  Sun Elev ${elevDeg.toFixed(1).padStart(4)}°  |  Shadow Dir ${shadowAz.toFixed(0).padStart(3)}°  |  Ratio ${shadowRatio.toFixed(2)}x`);
-    }
-
-    if (targetAz !== null || targetRatio !== null) {
-      let err = 0;
-      if (targetAz !== null) {
-        const diff = Math.abs(shadowAz - targetAz);
-        err += Math.min(diff, 360 - diff);
-      }
-      if (targetRatio !== null) {
-        err += Math.abs(shadowRatio - targetRatio) * 35;
-      }
-      if (err < bestErr) {
-        bestErr = err;
-        bestMatch = { dt, elevDeg, shadowAz, shadowRatio };
-      }
-    }
-  }
-
-  if (bestMatch) {
-    lines.push('=== ESTIMATED CAPTURE WINDOW ===');
-    lines.push(`Best Match: ${fmt(bestMatch.dt)}`);
-    lines.push(`Predicted Shadow Azimuth: ${bestMatch.shadowAz.toFixed(1)}° True | Ratio: ${bestMatch.shadowRatio.toFixed(2)}x | Sun Elev: ${bestMatch.elevDeg.toFixed(1)}°`);
-    lines.push('');
-  }
-
-  lines.push('=== HOURLY DAYLIGHT SHADOW TABLE ===');
-  lines.push(...(hourly.length ? hourly : ['  (Polar night — sun remains below horizon)']));
-
-  document.getElementById('ch-output').textContent = lines.join('\n');
-}
-
-// --- 5. GEOINT Math ---
-function toDMS(val, pos, neg) {
-  const dir = val >= 0 ? pos : neg;
-  const abs = Math.abs(val);
-  const d = Math.floor(abs);
-  const mFloat = (abs - d) * 60;
-  const m = Math.floor(mFloat);
-  return `${d}° ${m}' ${((mFloat - m) * 60).toFixed(2)}" ${dir}`;
-}
-
-function parseLatLng(str) {
-  const parts = str.split(',').map((s) => Number(s.trim()));
-  return (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) ? parts : null;
-}
-
-// --- 6. Global Signals (CISA KEV, IODA v2, GDELT 2.0, ReliefWeb v2) ---
-async function loadKevUI(preferLive = false) {
-  const meta = document.getElementById('kev-meta');
-  meta.textContent = preferLive ? 'Downloading latest CISA KEV catalog from GitHub...' : 'Loading local CISA KEV catalog...';
-  const data = await loadCisaKev({ preferLive });
-  kevVulns = data.vulnerabilities || [];
-  meta.textContent = `Catalog ${data.catalogVersion || '--'} · ${kevVulns.length.toLocaleString()} Actively Exploited CVEs`;
-  renderKevList();
-}
-
-function renderKevList() {
-  const q = (document.getElementById('kev-search')?.value || '').trim().toLowerCase();
-  const host = document.getElementById('kev-list');
-  const shown = kevVulns.filter((v) => !q || `${v.cveID} ${v.vendorProject} ${v.product} ${v.vulnerabilityName} ${v.knownRansomwareCampaignUse}`.toLowerCase().includes(q)).slice(0, 40);
-  if (!shown.length) {
-    host.innerHTML = '<div class="empty-box">No matching CISA KEV entries.</div>';
-    return;
-  }
-  host.innerHTML = shown.map((v) => `
-    <div class="signal-row">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-        <strong class="mono" style="color:var(--sev-critical);font-size:12px;">${escapeHTML(v.cveID)}</strong>
-        <span class="tag ${v.knownRansomwareCampaignUse === 'Known' ? 'tag-critical' : 'tag-neutral'}">${v.knownRansomwareCampaignUse === 'Known' ? 'RANSOMWARE' : escapeHTML(v.dateAdded || '')}</span>
-      </div>
-      <div style="font-size:12.5px;font-weight:700;">${escapeHTML(v.vendorProject)} — ${escapeHTML(v.product)}</div>
-      <div class="muted" style="font-size:11.5px;">${escapeHTML(v.vulnerabilityName)}</div>
-    </div>
-  `).join('');
-}
-
-function bindGlobalSignals() {
-  document.getElementById('kev-search').addEventListener('input', renderKevList);
-  document.getElementById('btn-kev-live').addEventListener('click', () => loadKevUI(true));
-
-  document.getElementById('btn-ioda-check').addEventListener('click', async () => {
-    const cc = document.getElementById('ioda-cc').value.trim().toUpperCase();
-    const hrs = Number(document.getElementById('ioda-hrs').value) || 24;
-    const host = document.getElementById('ioda-list');
-    host.innerHTML = `<div class="empty-box">Querying Georgia Tech IODA v2 for ${escapeHTML(cc)}...</div>`;
-    const alerts = await fetchIodaCountryOutages(cc, hrs);
-    if (!alerts.length) {
-      host.innerHTML = `<div class="signal-row"><span class="tag tag-low">NOMINAL</span><div>No BGP or active-probing internet outage alerts detected for <strong>${escapeHTML(cc)}</strong> in the past ${hrs}h.</div></div>`;
+  const runSanctions = async () => {
+    const q = sancIn.value.trim();
+    if (q.length < 2) return toast('Enter at least 2 characters to screen', 'err');
+    const hits = await searchSanctionsLocal(q, 35);
+    if (!hits.length) {
+      sancOut.innerHTML = `<div class="wb-item ok">No OpenSanctions match found for "${escapeHTML(q)}".</div>`;
       return;
     }
-    host.innerHTML = alerts.slice(0, 25).map((a) => `
-      <div class="signal-row" style="border-left:3px solid ${a.level === 'critical' ? 'var(--sev-critical)' : 'var(--sev-medium)'};">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="tag ${a.level === 'critical' ? 'tag-critical' : 'tag-medium'}">${escapeHTML(String(a.level || 'ALERT').toUpperCase())}</span>
-          <span class="mono muted" style="font-size:10.5px;">${a.time ? new Date(a.time * 1000).toLocaleString() : ''}</span>
+    sancOut.innerHTML = hits.map((h) => `
+      <div class="wb-item crit">
+        <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          <strong>${escapeHTML(h.n)}</strong>
+          <span class="tag tag-critical">${escapeHTML(SANCTION_LABELS[h.s] || 'Entity')}</span>
         </div>
-        <div style="font-size:12.5px;font-weight:600;">Datasource: ${escapeHTML(a.datasource || 'BGP/Ping')} · ${escapeHTML(a.condition || '')}</div>
-        <div class="mono muted" style="font-size:11px;">Value: ${escapeHTML(String(a.value ?? '--'))} (History: ${escapeHTML(String(a.historyValue ?? '--'))})</div>
+        <div class="mono muted" style="font-size:10.5px;margin-top:3px;">
+          Jurisdiction: ${escapeHTML(h.c || 'International')} · List: ${escapeHTML(h.d || 'OpenSanctions')}
+        </div>
       </div>
     `).join('');
-  });
+  };
 
-  document.getElementById('btn-gdelt-run').addEventListener('click', async () => {
-    const q = document.getElementById('gdelt-q').value.trim();
-    if (!q) return toast('Enter a GDELT search query', 'err');
-    const host = document.getElementById('gdelt-list');
-    host.innerHTML = '<div class="empty-box">Querying GDELT 2.0 global press (5s throttle guard)...</div>';
-    try {
-      const arts = await queryGdeltDoc(q, 18);
-      host.innerHTML = arts.length
-        ? arts.map((a) => `
-            <div class="signal-row">
-              <a href="${escapeHTML(a.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary);font-weight:700;font-size:12.5px;text-decoration:none;">${escapeHTML(a.title)} &nearr;</a>
-              <div class="mono muted" style="font-size:10.5px;">${escapeHTML(a.domain)} · ${escapeHTML(a.sourcecountry || '')} · ${escapeHTML(a.language || '')}</div>
-            </div>
-          `).join('')
-        : '<div class="empty-box">No GDELT matches found.</div>';
-    } catch (err) {
-      host.innerHTML = `<div class="empty-box">GDELT query failed: ${escapeHTML(err.message)}</div>`;
+  document.getElementById('btn-sanc-search')?.addEventListener('click', runSanctions);
+  sancIn?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSanctions(); });
+
+  let kevData = await loadCisaKev({ preferLive: false });
+  const kevIn = document.getElementById('kev-q');
+  const kevOut = document.getElementById('kev-out');
+  const kevTag = document.getElementById('kev-meta-tag');
+
+  const renderKev = (q = '') => {
+    const list = kevData?.vulnerabilities || [];
+    if (kevTag) kevTag.textContent = `${list.length} CVEs`;
+    const term = q.trim().toLowerCase();
+    const matches = list
+      .filter((v) => !term || `${v.cveID} ${v.vendorProject} ${v.product} ${v.vulnerabilityName}`.toLowerCase().includes(term))
+      .slice(0, 25);
+
+    if (!matches.length) {
+      kevOut.innerHTML = `<div class="empty-box">No CISA KEV entries match "${escapeHTML(q)}".</div>`;
+      return;
     }
-  });
-
-  document.getElementById('btn-rw-run').addEventListener('click', async () => {
-    const q = document.getElementById('rw-q').value.trim();
-    if (!q) return toast('Enter a ReliefWeb crisis query', 'err');
-    const host = document.getElementById('rw-list');
-    host.innerHTML = '<div class="empty-box">Querying UN OCHA ReliefWeb v2...</div>';
-    try {
-      const rows = await queryReliefWeb(q, 15);
-      host.innerHTML = rows.length
-        ? rows.map((r) => `
-            <div class="signal-row">
-              <a href="${escapeHTML(r.fields?.url || '#')}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary);font-weight:700;font-size:12.5px;text-decoration:none;">${escapeHTML(r.fields?.title || 'ReliefWeb Report')} &nearr;</a>
-              <div class="mono muted" style="font-size:10.5px;">ID: ${escapeHTML(String(r.id))} · Score: ${Number(r.score || 0).toFixed(1)}</div>
-            </div>
-          `).join('')
-        : '<div class="empty-box">No ReliefWeb reports matched.</div>';
-    } catch (err) {
-      host.innerHTML = `<div class="empty-box">${escapeHTML(err.message)}</div>`;
-    }
-  });
-}
-
-// --- 7. Neural AI Lab (Transformers.js WebGPU / WASM) ---
-function bindNeuralAI() {
-  const hw = document.getElementById('ai-hw-status');
-  const pill = document.getElementById('ai-progress-pill');
-  hw.textContent = isWebGPUSupported()
-    ? 'Hardware Acceleration: WebGPU Available (Fast GPU Neural Inference)'
-    : 'Hardware Acceleration: WebAssembly CPU Mode (WebGPU not detected)';
-
-  const setStatus = (msg) => { pill.textContent = msg; };
-
-  document.getElementById('btn-ai-ner').addEventListener('click', async (e) => {
-    const text = document.getElementById('ai-text-in').value.trim();
-    if (!text) return toast('Paste text to analyze first', 'err');
-    const btn = e.currentTarget;
-    const out = document.getElementById('ai-text-out');
-    btn.disabled = true;
-    try {
-      const ents = await runNeuralNER(text, setStatus);
-      const grouped = { PER: [], ORG: [], LOC: [], MISC: [] };
-      ents.forEach((x) => {
-        const g = x.entity_group || 'MISC';
-        if (!grouped[g]) grouped[g] = [];
-        grouped[g].push(`${x.word} (${Math.round(x.score * 100)}%)`);
-      });
-      out.textContent = JSON.stringify(grouped, null, 2);
-      setStatus('READY');
-      toast(`Extracted ${ents.length} neural entities`, 'ok');
-    } catch (err) {
-      out.textContent = `Neural NER error: ${err.message}`;
-      setStatus('ERROR');
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById('btn-ai-sum').addEventListener('click', async (e) => {
-    const text = document.getElementById('ai-text-in').value.trim();
-    if (text.length < 80) return toast('Paste at least 2 sentences to summarize', 'err');
-    const btn = e.currentTarget;
-    const out = document.getElementById('ai-text-out');
-    btn.disabled = true;
-    try {
-      const summary = await generateNeuralSummary(text, setStatus);
-      out.textContent = `=== NEURAL EXECUTIVE SUMMARY ===\n\n${summary}`;
-      setStatus('READY');
-      toast('Neural summary generated', 'ok');
-    } catch (err) {
-      out.textContent = `Neural summarizer error: ${err.message}`;
-      setStatus('ERROR');
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById('btn-ai-dedup').addEventListener('click', async (e) => {
-    if (!store.intel.length) return toast('Wait for Cloudflare local snapshot to load first', 'err');
-    const btn = e.currentTarget;
-    const host = document.getElementById('ai-dedup-out');
-    const thresh = Number(document.getElementById('ai-sim-thresh').value) || 0.76;
-    btn.disabled = true;
-    try {
-      const clusters = await runSemanticDeduplication(store.intel, thresh, setStatus);
-      const multi = clusters.filter((g) => g.length > 1);
-      setStatus(`${clusters.length} THREADS (${multi.length} MERGED)`);
-      host.innerHTML = clusters.slice(0, 30).map((grp) => `
-        <div class="ai-cluster">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-            <span class="tag ${grp.length > 1 ? 'tag-low' : 'tag-neutral'}">${grp.length} SOURCE${grp.length > 1 ? 'S' : ''}</span>
-            <span class="tag tag-brand">${escapeHTML(grp[0].loc.n)}</span>
-          </div>
-          <div style="font-weight:700;font-size:12.5px;margin-bottom:4px;">${escapeHTML(grp[0].title)}</div>
-          ${grp.length > 1 ? `<div class="mono muted" style="font-size:10.5px;">Corroborated across: ${grp.map((x) => escapeHTML(x.source)).join(', ')}</div>` : ''}
+    kevOut.innerHTML = matches.map((v) => `
+      <div class="wb-item crit">
+        <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          <strong class="mono" style="color:var(--sev-critical);">${escapeHTML(v.cveID)}</strong>
+          <span class="mono muted" style="font-size:10px;">Added ${escapeHTML(v.dateAdded || '')}${v.knownRansomwareCampaignUse === 'Known' ? ' · RANSOMWARE' : ''}</span>
         </div>
-      `).join('');
-      toast(`Deduplicated 60 headlines into ${clusters.length} unique incident threads`, 'ok');
-    } catch (err) {
-      host.innerHTML = `<div class="empty-box">Semantic clustering error: ${escapeHTML(err.message)}</div>`;
-      setStatus('ERROR');
+        <div style="font-weight:700;margin-top:2px;">${escapeHTML(v.vendorProject)} — ${escapeHTML(v.product)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${escapeHTML(v.vulnerabilityName)}</div>
+      </div>
+    `).join('');
+  };
+
+  renderKev('');
+  document.getElementById('btn-kev-search')?.addEventListener('click', () => renderKev(kevIn.value));
+  kevIn?.addEventListener('keydown', (e) => { if (e.key === 'Enter') renderKev(kevIn.value); });
+  document.getElementById('btn-kev-live')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Syncing...';
+    try {
+      kevData = await loadCisaKev({ preferLive: true });
+      renderKev(kevIn.value);
+      toast(`Loaded live CISA KEV catalog (${kevData?.vulnerabilities?.length || 0} CVEs)`, 'ok');
     } finally {
       btn.disabled = false;
+      btn.textContent = 'Live Sync';
     }
   });
 }
 
-// --- 8. OSINT Pivots & Google Dorks ---
-function buildPivots(raw) {
-  const target = raw.trim();
-  if (!target) return toast('Enter a domain, IP, handle, or org', 'err');
-  const enc = encodeURIComponent(target);
+// =========================================================================
+// 3. CLOUDFLARE RADAR + IODA TELECOM OUTAGES (PERSISTENT CACHE + REFRESH / CLEAR)
+// =========================================================================
+function wireTelemetryTools() {
+  const ccIn = document.getElementById('tele-cc');
+  const typeSel = document.getElementById('radar-type');
+  const wrap = document.getElementById('tele-wrap');
+  const titleEl = document.getElementById('tele-meta-title');
+  const timeEl = document.getElementById('tele-meta-time');
+  const out = document.getElementById('tele-out');
+  const refreshBtn = document.getElementById('btn-tele-refresh');
 
-  const links = [
-    { name: 'Google: Indexed PDFs & Reports', sub: `site:${target} filetype:pdf`, url: `https://www.google.com/search?q=${encodeURIComponent(`site:${target} (filetype:pdf OR filetype:docx OR filetype:xlsx)`)}` },
-    { name: 'Google: Subdomains & Exposed Portals', sub: `site:*.${target}`, url: `https://www.google.com/search?q=${encodeURIComponent(`site:*.${target} -www`)}` },
-    { name: 'Google: Paste / Leak Mentions', sub: `pastebin / github / telegram`, url: `https://www.google.com/search?q=${encodeURIComponent(`"${target}" (site:pastebin.com OR site:github.com OR site:t.me)`)}` },
-    { name: 'crt.sh Certificate Transparency', sub: 'SSL/TLS subdomain history', url: `https://crt.sh/?q=${enc}` },
-    { name: 'Wayback Machine Archive', sub: 'Historical web snapshots', url: `https://web.archive.org/web/*/${target}` },
-    { name: 'VirusTotal Intelligence', sub: 'Reputation & passive DNS', url: `https://www.virustotal.com/gui/search/${enc}` },
-    { name: 'Shodan Infrastructure Search', sub: 'Exposed ports & banners', url: `https://www.shodan.io/search?query=${enc}` },
-    { name: 'WHOIS / RDAP Lookup', sub: 'Domain registration', url: `https://who.is/whois/${enc}` },
-    { name: 'OpenStreetMap Nominatim', sub: 'Geolocation lookup', url: `https://www.openstreetmap.org/search?query=${enc}` }
-  ];
+  const renderTeleState = (entry) => {
+    if (!entry) {
+      wrap.classList.add('hidden');
+      out.textContent = '';
+      lastTeleAction = null;
+      return;
+    }
+    lastTeleAction = entry.action || null;
+    if (entry.cc) ccIn.value = entry.cc;
+    if (entry.radarType) typeSel.value = entry.radarType;
+    wrap.classList.remove('hidden');
+    titleEl.textContent = entry.title || 'SAVED TELEMETRY';
+    timeEl.textContent = fmtSaved(entry.savedAt);
+    out.textContent = entry.text || '';
+  };
 
-  document.getElementById('pivot-output').innerHTML = links.map((l) => `
-    <a class="pivot-link" href="${l.url}" target="_blank" rel="noopener noreferrer">
-      <strong style="font-size:12.5px;">${escapeHTML(l.name)} &nearr;</strong>
-      <span class="mono muted" style="font-size:10.5px;">${escapeHTML(l.sub)}</span>
-    </a>
-  `).join('');
+  const runTele = async (action, triggerBtn = null) => {
+    const cc = ccIn.value.trim().toUpperCase();
+    const radarType = typeSel.value;
+    if (action === 'ioda' && cc.length !== 2) {
+      return toast('Enter a 2-letter country code (e.g. IN, UA, IR)', 'err');
+    }
+
+    lastTeleAction = action;
+    if (triggerBtn) triggerBtn.disabled = true;
+    refreshBtn.disabled = true;
+    wrap.classList.remove('hidden');
+    timeEl.textContent = 'Querying...';
+
+    try {
+      let title = '';
+      let text = '';
+      if (action === 'radar') {
+        title = `CLOUDFLARE RADAR · ${radarType.toUpperCase()} ${cc || 'GLOBAL'}`;
+        titleEl.textContent = title;
+        out.textContent = `Querying Cloudflare Radar (${radarType}${cc ? ` · ${cc}` : ''})...`;
+        const data = await queryCloudflareRadar(radarType, cc);
+        text = JSON.stringify(data.result || data, null, 2);
+      } else {
+        title = `IODA v2 / RIPEstat BGP · ${cc}`;
+        titleEl.textContent = title;
+        out.textContent = `Querying IODA v2 & RIPEstat BGP routing telemetry for ${cc}...`;
+        const alerts = await fetchIodaCountryOutages(cc, 48);
+        text = alerts.length
+          ? `${alerts.length} ANOMALY EVENT(S) IN LAST 48H:\n${JSON.stringify(alerts, null, 2)}`
+          : 'No active country-wide internet outages or major BGP prefix drops detected in the last 48h.';
+      }
+      const saved = saveWorkbenchCache('telemetry', { action, cc, radarType, title, text });
+      renderTeleState(saved);
+    } catch (err) {
+      titleEl.textContent = `${action.toUpperCase()} ERROR`;
+      timeEl.textContent = 'Error';
+      out.textContent = err.message;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+      refreshBtn.disabled = false;
+    }
+  };
+
+  document.getElementById('btn-radar-run')?.addEventListener('click', (e) => runTele('radar', e.currentTarget));
+  document.getElementById('btn-ioda-run')?.addEventListener('click', (e) => runTele('ioda', e.currentTarget));
+  refreshBtn?.addEventListener('click', () => { if (lastTeleAction) runTele(lastTeleAction, refreshBtn); });
+  document.getElementById('btn-tele-clear')?.addEventListener('click', () => {
+    clearWorkbenchCache('telemetry');
+    renderTeleState(null);
+    toast('Telemetry output cleared', 'ok');
+  });
+
+  const cached = getWorkbenchCache('telemetry');
+  if (cached) renderTeleState(cached);
+}
+
+// =========================================================================
+// 4. IMINT AI VISION + EXIF FORENSICS (PERSISTENT CACHE + REFRESH / CLEAR)
+// =========================================================================
+function wireImintLab() {
+  const urlIn = document.getElementById('imint-url');
+  const fileIn = document.getElementById('imint-file');
+  const ctxIn = document.getElementById('imint-ctx');
+  const preview = document.getElementById('imint-preview');
+  const wrap = document.getElementById('imint-wrap');
+  const titleEl = document.getElementById('imint-meta-title');
+  const timeEl = document.getElementById('imint-meta-time');
+  const out = document.getElementById('imint-out');
+  const refreshBtn = document.getElementById('btn-imint-refresh');
+
+  const renderImintState = (entry) => {
+    if (!entry) {
+      wrap.classList.add('hidden');
+      out.textContent = '';
+      lastImintAction = null;
+      return;
+    }
+    lastImintAction = entry.action || null;
+    if (entry.imageUrl && !urlIn.value.trim()) {
+      urlIn.value = entry.imageUrl;
+      preview.src = entry.imageUrl;
+      preview.classList.remove('hidden');
+    }
+    if (entry.context && !ctxIn.value.trim()) ctxIn.value = entry.context;
+    wrap.classList.remove('hidden');
+    titleEl.textContent = entry.title || 'SAVED IMINT ANALYSIS';
+    timeEl.textContent = fmtSaved(entry.savedAt);
+    out.textContent = entry.text || '';
+  };
+
+  urlIn?.addEventListener('input', () => {
+    if (urlIn.value.trim()) {
+      uploadedFile = null;
+      uploadedBase64 = '';
+      if (fileIn) fileIn.value = '';
+    }
+  });
+
+  fileIn?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    uploadedFile = f || null;
+    uploadedBase64 = '';
+    if (!f) {
+      preview.classList.add('hidden');
+      return;
+    }
+    if (f.size > 4_200_000) {
+      toast('Image is larger than 4MB — resize before running AI Vision', 'err');
+    }
+    uploadedMime = f.type || 'image/jpeg';
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      preview.src = dataUrl;
+      preview.classList.remove('hidden');
+      const comma = dataUrl.indexOf(',');
+      uploadedBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+    };
+    reader.readAsDataURL(f);
+  });
+
+  const runImint = async (action, triggerBtn = null) => {
+    const imgUrl = urlIn.value.trim();
+    const ctx = ctxIn.value.trim();
+
+    if (action === 'vision' && !imgUrl && !uploadedBase64) {
+      return toast('Paste an image URL or select a local photo first', 'err');
+    }
+    if (action === 'exif' && !imgUrl && !uploadedFile) {
+      return toast('Select a local image file or paste an image URL first', 'err');
+    }
+
+    lastImintAction = action;
+    if (triggerBtn) triggerBtn.disabled = true;
+    refreshBtn.disabled = true;
+    wrap.classList.remove('hidden');
+    timeEl.textContent = 'Analyzing...';
+
+    try {
+      let title = '';
+      let text = '';
+
+      if (action === 'vision') {
+        title = 'AI VISION IMINT';
+        titleEl.textContent = title;
+        out.textContent = 'Running Multimodal IMINT inspection via Gemini Vision / Llama 3.2 Vision...';
+        if (imgUrl && !uploadedBase64) {
+          preview.src = imgUrl;
+          preview.classList.remove('hidden');
+        }
+        const res = await analyzeImageVision({
+          imageUrl: uploadedBase64 ? '' : imgUrl,
+          base64: uploadedBase64,
+          mimeType: uploadedMime,
+          context: ctx
+        });
+        title = `AI VISION IMINT · ${res.provider}${uploadedFile ? ` · ${uploadedFile.name}` : ''}`;
+        text = res.analysis || 'No analysis returned.';
+      } else {
+        title = `EXIF FORENSIC METADATA${uploadedFile ? ` · ${uploadedFile.name}` : ''}`;
+        titleEl.textContent = title;
+        out.textContent = 'Extracting EXIF camera, timestamp & GPS coordinates...';
+        if (!window.exifr) throw new Error('exifr library not loaded');
+        const data = await window.exifr.parse(uploadedFile || imgUrl);
+        if (!data || !Object.keys(data).length) {
+          text = 'No EXIF metadata embedded (most social media platforms strip EXIF on upload).';
+        } else {
+          if (Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+            document.getElementById('geo-lat').value = data.latitude.toFixed(5);
+            document.getElementById('geo-lng').value = data.longitude.toFixed(5);
+            toast('EXIF GPS coordinates auto-filled into SunCalc & MGRS tool', 'ok');
+          }
+          text = JSON.stringify(data, null, 2);
+        }
+      }
+
+      const saved = saveWorkbenchCache('imint', {
+        action,
+        imageUrl: uploadedBase64 ? '' : imgUrl,
+        fileName: uploadedFile?.name || '',
+        context: ctx,
+        title,
+        text
+      });
+      renderImintState(saved);
+      toast('IMINT result saved locally', 'ok');
+    } catch (err) {
+      titleEl.textContent = `${action.toUpperCase()} ERROR`;
+      timeEl.textContent = 'Error';
+      out.textContent = err.message;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+      refreshBtn.disabled = false;
+    }
+  };
+
+  document.getElementById('btn-imint-vision')?.addEventListener('click', (e) => runImint('vision', e.currentTarget));
+  document.getElementById('btn-imint-exif')?.addEventListener('click', (e) => runImint('exif', e.currentTarget));
+  refreshBtn?.addEventListener('click', () => {
+    if (!lastImintAction) return;
+    if (!urlIn.value.trim() && !uploadedBase64 && !uploadedFile) {
+      return toast('Re-select your local image file or paste an image URL to refresh', 'info');
+    }
+    runImint(lastImintAction, refreshBtn);
+  });
+  document.getElementById('btn-imint-clear')?.addEventListener('click', () => {
+    clearWorkbenchCache('imint');
+    uploadedFile = null;
+    uploadedBase64 = '';
+    urlIn.value = '';
+    ctxIn.value = '';
+    if (fileIn) fileIn.value = '';
+    preview.classList.add('hidden');
+    preview.removeAttribute('src');
+    renderImintState(null);
+    toast('IMINT output cleared', 'ok');
+  });
+
+  const cached = getWorkbenchCache('imint');
+  if (cached) renderImintState(cached);
+}
+
+// =========================================================================
+// 5. SUNCALC CHRONOLOCATION & MGRS CONVERTER
+// =========================================================================
+function wireChronolocation() {
+  const latIn = document.getElementById('geo-lat');
+  const lngIn = document.getElementById('geo-lng');
+  const dateIn = document.getElementById('geo-date');
+  const utcIn = document.getElementById('geo-utc');
+  const shadowIn = document.getElementById('geo-shadow-deg');
+
+  dateIn.value = new Date().toISOString().slice(0, 10);
+
+  const renderCoordsAndSun = () => {
+    const lat = parseFloat(latIn.value);
+    const lng = parseFloat(lngIn.value);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return toast('Enter valid Latitude (-90..90) and Longitude (-180..180)', 'err');
+    }
+
+    const dtStr = `${dateIn.value || new Date().toISOString().slice(0, 10)}T${utcIn.value || '12:00'}:00Z`;
+    const coords = formatTacticalCoords(lat, lng);
+    const solar = computeSolarChronolocation(lat, lng, dtStr);
+    const links = getExternalGeointLinks(lat, lng);
+
+    document.getElementById('chrono-out').classList.remove('hidden');
+    document.getElementById('chrono-cards').innerHTML = `
+      <div class="chrono-box">
+        <div class="mono muted" style="font-size:9.5px;">MGRS TACTICAL GRID</div>
+        <div class="mono" style="font-size:14px;font-weight:800;color:var(--cyan);margin-top:3px;">${escapeHTML(coords.mgrs)}</div>
+        <div class="mono muted" style="font-size:10px;margin-top:2px;">${escapeHTML(coords.dms)}</div>
+      </div>
+      <div class="chrono-box">
+        <div class="mono muted" style="font-size:9.5px;">SOLAR AZIMUTH / ELEVATION</div>
+        <div class="mono" style="font-size:14px;font-weight:800;margin-top:3px;">${solar.sunBearingDeg}° / ${solar.elevationDeg}°</div>
+        <div class="mono muted" style="font-size:10px;margin-top:2px;">${solar.daylight ? 'DAYLIGHT' : 'NIGHT / BELOW HORIZON'} (${escapeHTML(dtStr)})</div>
+      </div>
+      <div class="chrono-box">
+        <div class="mono muted" style="font-size:9.5px;">EXPECTED SHADOW BEARING</div>
+        <div class="mono" style="font-size:14px;font-weight:800;color:var(--sev-medium);margin-top:3px;">${solar.shadowBearingDeg}° from North</div>
+        <div class="mono muted" style="font-size:10px;margin-top:2px;">Length Ratio: ${solar.shadowRatio != null ? `${solar.shadowRatio}× object height` : 'N/A'}</div>
+      </div>
+    `;
+
+    document.getElementById('chrono-links').innerHTML = links.map((l) =>
+      `<a class="btn btn-sm" href="${l.url}" target="_blank" rel="noopener noreferrer">${escapeHTML(l.label)} &nearr;</a>`
+    ).join('');
+  };
+
+  document.getElementById('btn-chrono-calc')?.addEventListener('click', renderCoordsAndSun);
+
+  document.getElementById('btn-chrono-solve')?.addEventListener('click', () => {
+    const lat = parseFloat(latIn.value);
+    const lng = parseFloat(lngIn.value);
+    const obsDeg = parseFloat(shadowIn.value);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(obsDeg)) {
+      return toast('Enter valid Lat, Lng, and Observed Shadow Bearing (0–359°)', 'err');
+    }
+    renderCoordsAndSun();
+    const dStr = dateIn.value || new Date().toISOString().slice(0, 10);
+    const matches = findMatchingSunTimes(lat, lng, dStr, ((obsDeg % 360) + 360) % 360, 6);
+    const mBox = document.getElementById('chrono-matches');
+    mBox.classList.remove('hidden');
+    if (!matches.length) {
+      mBox.textContent = `No daylight UTC time on ${dStr} produces a shadow bearing within ±6° of ${obsDeg}° at (${lat}, ${lng}).`;
+    } else {
+      mBox.textContent = `CANDIDATE UTC TIMESTAMPS MATCHING SHADOW BEARING ${obsDeg}° ON ${dStr}:\n\n` +
+        matches.map((m) => `• ${m.utc.slice(11, 16)} UTC — Shadow ${m.shadowBearingDeg}° (err ${m.errorDeg}°) · Sun Elev ${m.elevationDeg}° · Ratio ${m.shadowRatio}×`).join('\n');
+    }
+  });
+}
+
+// =========================================================================
+// 6. GDELT 2.0 & RELIEFWEB V2 (PERSISTENT CACHE + REFRESH / CLEAR)
+// =========================================================================
+function wirePressTools() {
+  const qIn = document.getElementById('press-q');
+  const wrap = document.getElementById('press-wrap');
+  const titleEl = document.getElementById('press-meta-title');
+  const timeEl = document.getElementById('press-meta-time');
+  const out = document.getElementById('press-out');
+  const refreshBtn = document.getElementById('btn-press-refresh');
+
+  const renderPressState = (entry) => {
+    if (!entry) {
+      wrap.classList.add('hidden');
+      out.innerHTML = '';
+      lastPressAction = null;
+      return;
+    }
+    lastPressAction = entry.action || null;
+    if (entry.query && !qIn.value.trim()) qIn.value = entry.query;
+    wrap.classList.remove('hidden');
+    titleEl.textContent = entry.title || 'SAVED PRESS SEARCH';
+    timeEl.textContent = fmtSaved(entry.savedAt);
+
+    const items = Array.isArray(entry.items) ? entry.items : [];
+    if (!items.length) {
+      out.innerHTML = `<div class="empty-box">${escapeHTML(entry.emptyMsg || 'No matching reports found.')}</div>`;
+      return;
+    }
+    const cls = entry.action === 'reliefweb' ? 'ok' : 'cyan';
+    out.innerHTML = items.map((a) => `
+      <div class="wb-item ${cls}">
+        <a href="${escapeHTML(a.url || '#')}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary);font-weight:700;text-decoration:none;">${escapeHTML(a.title || 'Report')} &nearr;</a>
+        <div class="mono muted" style="font-size:10.5px;margin-top:3px;">${escapeHTML(a.meta || '')}</div>
+      </div>
+    `).join('');
+  };
+
+  const runPress = async (action, triggerBtn = null) => {
+    const q = qIn.value.trim();
+    if (!q) return toast('Enter search keywords first', 'err');
+
+    lastPressAction = action;
+    if (triggerBtn) triggerBtn.disabled = true;
+    refreshBtn.disabled = true;
+    wrap.classList.remove('hidden');
+    timeEl.textContent = 'Searching...';
+    titleEl.textContent = action === 'gdelt' ? `GDELT 2.0 — "${q}"` : `RELIEFWEB v2 — "${q}"`;
+    out.innerHTML = `<div class="muted mono" style="padding:8px;">Querying ${action === 'gdelt' ? 'GDELT 2.0 Global Press' : 'ReliefWeb v2'} for "${escapeHTML(q)}"...</div>`;
+
+    try {
+      if (action === 'gdelt') {
+        const arts = await queryGdeltDoc(q, 20);
+        const items = arts.map((a) => ({
+          title: a.title,
+          url: a.url,
+          meta: `${a.domain || ''} · ${a.sourcecountry || ''} · ${a.language || ''}`
+        }));
+        const saved = saveWorkbenchCache('press', {
+          action: 'gdelt',
+          query: q,
+          title: `GDELT 2.0 (${items.length}) — "${q}"`,
+          items,
+          emptyMsg: 'No recent GDELT articles found.'
+        });
+        renderPressState(saved);
+      } else {
+        const rows = await queryReliefWeb(q, 15);
+        const items = rows.map((r) => ({
+          title: r.fields?.title || 'Report',
+          url: r.fields?.url || '#',
+          meta: r.fields?.date?.created?.slice(0, 10) || ''
+        }));
+        const saved = saveWorkbenchCache('press', {
+          action: 'reliefweb',
+          query: q,
+          title: `RELIEFWEB v2 (${items.length}) — "${q}"`,
+          items,
+          emptyMsg: 'No ReliefWeb reports found.'
+        });
+        renderPressState(saved);
+      }
+    } catch (err) {
+      timeEl.textContent = 'Error';
+      out.innerHTML = `<div class="wb-item crit">${escapeHTML(err.message)}</div>`;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+      refreshBtn.disabled = false;
+    }
+  };
+
+  document.getElementById('btn-gdelt-run')?.addEventListener('click', (e) => runPress('gdelt', e.currentTarget));
+  document.getElementById('btn-rw-run')?.addEventListener('click', (e) => runPress('reliefweb', e.currentTarget));
+  refreshBtn?.addEventListener('click', () => { if (lastPressAction) runPress(lastPressAction, refreshBtn); });
+  document.getElementById('btn-press-clear')?.addEventListener('click', () => {
+    clearWorkbenchCache('press');
+    qIn.value = '';
+    renderPressState(null);
+    toast('Press search output cleared', 'ok');
+  });
+
+  const cached = getWorkbenchCache('press');
+  if (cached) renderPressState(cached);
+}
+
+async function loadSwpcBadge() {
+  const pill = document.getElementById('wb-swpc-pill');
+  const sw = await fetchNoaaSpaceWeather();
+  if (!pill) return;
+  if (!sw) { pill.textContent = 'NOAA SWPC: Offline'; return; }
+  pill.className = `tag ${(sw.kpIndex ?? 0) >= 5 ? 'tag-critical' : 'tag-low'} mono`;
+  pill.textContent = `NOAA SWPC · Kp ${sw.kpIndex ?? '--'} · R${sw.radioBlackout.scale} · G${sw.geomagnetic.scale}`;
 }
 
 async function init() {
-  await bootEnterprisePage({ pageId: 'tools', title: 'OSINT Forensics & Neural AI Lab' });
-  bindTabs();
-  bindReconTools();
-  bindGlobalSignals();
-  bindNeuralAI();
-
-  document.getElementById('ch-date').value = new Date().toISOString().slice(0, 10);
-  document.getElementById('btn-ch-calc').addEventListener('click', runChronolocation);
-
-  // EXIF handlers
-  document.getElementById('exif-file').addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const prev = document.getElementById('exif-preview');
-    prev.src = URL.createObjectURL(file);
-    prev.classList.remove('hidden');
-    runExif(file);
-  });
-  document.getElementById('btn-exif-url').addEventListener('click', () => {
-    const url = document.getElementById('exif-url').value.trim();
-    if (!url) return;
-    const prev = document.getElementById('exif-preview');
-    prev.src = url;
-    prev.classList.remove('hidden');
-    runExif(url);
-  });
-  document.getElementById('btn-exif-copy').addEventListener('click', () => {
-    navigator.clipboard?.writeText(document.getElementById('exif-output').textContent);
-    toast('EXIF JSON copied', 'ok');
-  });
-
-  // IOC handlers
-  document.getElementById('btn-ioc-extract').addEventListener('click', () => extractIOCs(document.getElementById('ioc-input').value));
-  document.getElementById('btn-ioc-defang').addEventListener('click', () => {
-    const el = document.getElementById('ioc-input');
-    el.value = el.value.replace(/https?:\/\//gi, (m) => m.toLowerCase().replace('tt', 'xx')).replace(/\./g, '[.]');
-    toast('Indicators defanged safely', 'ok');
-  });
-  document.getElementById('btn-ioc-refang').addEventListener('click', () => {
-    const el = document.getElementById('ioc-input');
-    el.value = el.value.replace(/hxxps?:\/\//gi, (m) => m.toLowerCase().replace('xx', 'tt')).replace(/\[\.\]/g, '.');
-    toast('Indicators refanged', 'ok');
-  });
-  document.getElementById('btn-ioc-copy').addEventListener('click', () => {
-    navigator.clipboard?.writeText(document.getElementById('ioc-results').textContent);
-    toast('Extracted IOCs copied', 'ok');
-  });
-  document.getElementById('btn-ioc-push-case').addEventListener('click', () => {
-    if (!lastExtractedIOCs.length) return toast('Extract IOCs first', 'err');
-    const cases = getCases();
-    if (!cases.length) return toast('Create an investigation in Case Management first', 'err');
-    const target = cases[0];
-    const existing = new Set(target.iocs.map((x) => `${x.type}:${x.value}`));
-    let added = 0;
-    lastExtractedIOCs.forEach((ioc) => {
-      const k = `${ioc.type}:${ioc.value}`;
-      if (!existing.has(k)) { target.iocs.push({ ...ioc, at: Date.now() }); existing.add(k); added++; }
-    });
-    target.updatedAt = Date.now();
-    saveCases(cases);
-    toast(`Pushed ${added} IOC(s) to latest casefile "${target.title}"`, 'ok');
-  });
-
-  // GEOINT handlers
-  document.getElementById('btn-dd-to-dms').addEventListener('click', () => {
-    const lat = Number(document.getElementById('geo-dd-lat').value);
-    const lng = Number(document.getElementById('geo-dd-lng').value);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return toast('Invalid coordinates', 'err');
-    document.getElementById('geo-dms-out').textContent =
-      `DMS:     ${toDMS(lat, 'N', 'S')}, ${toDMS(lng, 'E', 'W')}\nDecimal: ${lat.toFixed(6)}, ${lng.toFixed(6)}\nGeoJSON: [${lng.toFixed(6)}, ${lat.toFixed(6)}]\nOSM URL: https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=12/${lat}/${lng}`;
-  });
-
-  document.getElementById('btn-geo-calc').addEventListener('click', () => {
-    const a = parseLatLng(document.getElementById('geo-pt-a').value);
-    const b = parseLatLng(document.getElementById('geo-pt-b').value);
-    if (!a || !b || !window.turf) return toast('Enter valid "Lat, Lng" pairs', 'err');
-    const ptA = turf.point([a[1], a[0]]);
-    const ptB = turf.point([b[1], b[0]]);
-    const km = turf.distance(ptA, ptB, { units: 'kilometers' });
-    const brg = (turf.bearing(ptA, ptB) + 360) % 360;
-    const mid = turf.midpoint(ptA, ptB).geometry.coordinates;
-    document.getElementById('geo-vec-out').textContent =
-      `Great-Circle Distance: ${km.toFixed(2)} km | ${(km * 0.539957).toFixed(2)} NM | ${(km * 0.621371).toFixed(2)} mi\nInitial Bearing:       ${brg.toFixed(1)}° True\nMidpoint (Lat, Lng):   ${mid[1].toFixed(5)}, ${mid[0].toFixed(5)}`;
-  });
-
-  // Pivot handlers
-  document.getElementById('btn-pivot-build').addEventListener('click', () => buildPivots(document.getElementById('pivot-target').value));
-  document.getElementById('pivot-target').addEventListener('keydown', (e) => { if (e.key === 'Enter') buildPivots(e.target.value); });
+  await bootEnterprisePage({ pageId: 'tools', title: 'OSINT Workbench & Forensics' });
+  wireTabs();
+  wireReconTools();
+  await wireSanctionsAndKev();
+  wireTelemetryTools();
+  wireImintLab();
+  wireChronolocation();
+  wirePressTools();
+  loadSwpcBadge();
 }
 
 init();

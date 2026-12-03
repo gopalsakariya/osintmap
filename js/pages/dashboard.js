@@ -1,4 +1,4 @@
-import { getCases, getAlerts, createCase } from '../core/db.js';
+import { getCases, getAlerts } from '../core/db.js';
 import {
   bootEnterprisePage,
   store,
@@ -6,262 +6,400 @@ import {
   escapeHTML,
   threatMeta,
   formatTimeAgo,
-  openPinToCaseModal,
   exportIntelCSV,
   exportSTIXBundle,
-  updateSidebarBadges,
+  openPinToCaseModal,
   toast
 } from '../core/engine.js';
+import {
+  fetchPdbBriefing,
+  askYuddhnitiCopilot,
+  fetchNoaaSpaceWeather
+} from '../core/feeds.js';
+import {
+  getCopilotCache,
+  saveCopilotCache,
+  clearCopilotCache,
+  getPdbCache,
+  savePdbCache,
+  setPdbExpanded,
+  clearPdbCache
+} from '../core/aiCache.js';
 
-let wireMode = 'priority';
+let wireFilter = 'top';
+let latestPdb = null;
+let pdbExpanded = false;
+let pdbCleared = false;
+let lastCopilotQuestion = '';
 
-function computeGlobalThreatIndex(intel) {
-  if (!intel.length) return { score: 0, posture: 'STANDBY', cls: 'tag-neutral', color: '#64748B' };
-  const recent = intel.slice(0, 180);
-  const scored = recent.filter((n) => typeof n.threat_analysis?.score === 'number');
-  const avg = scored.length ? scored.reduce((s, n) => s + n.threat_analysis.score, 0) / scored.length : 30;
-  const critCount = recent.filter((n) => (n.threat_analysis?.score ?? 0) >= 75).length;
-  const infraCount = recent.filter((n) => n.critical_infra).length;
+function renderDashboard(items) {
+  const list = Array.isArray(items) ? items : [];
+  const now = Date.now();
+  const last24h = list.filter((n) => now - n.time <= 86400000);
+  const critical = list.filter((n) => (n.threat_analysis?.score ?? 0) >= 75);
+  const corroborated = list.filter((n) => n.corroborated);
+  const infraHits = list.filter((n) => n.critical_infra || n.cable_landing || n.strategic_port);
+  const corridors = list.filter((n) => n.geopolitics);
+  const sanctioned = list.filter((n) => n.sanctionedHits?.length);
+  const sources = new Set(list.map((n) => n.source));
 
-  const raw = Math.round(Math.min(100, avg * 0.72 + Math.min(25, critCount * 1.4) + Math.min(10, infraCount * 1.5)));
-  if (raw >= 75) return { score: raw, posture: 'SEVERE POSTURE', cls: 'tag-critical', color: '#EF4444' };
-  if (raw >= 58) return { score: raw, posture: 'HIGH ALERT', cls: 'tag-high', color: '#F97316' };
-  if (raw >= 42) return { score: raw, posture: 'ELEVATED WATCH', cls: 'tag-medium', color: '#F59E0B' };
-  return { score: raw, posture: 'GUARDED', cls: 'tag-low', color: '#10B981' };
-}
+  const topScores = list.slice(0, 60).map((n) => Number(n.threat_analysis?.score ?? 25)).sort((a, b) => b - a).slice(0, 25);
+  const indexVal = topScores.length ? Math.round(topScores.reduce((a, b) => a + b, 0) / topScores.length) : 0;
 
-function renderDashboard() {
-  const intel = store.intel || [];
-  const alerts = getAlerts();
-  const cases = getCases();
+  const arc = document.getElementById('gauge-arc');
+  const gVal = document.getElementById('gauge-val');
+  const badge = document.getElementById('posture-badge');
+  const tm = threatMeta(indexVal);
 
-  // Subtitle
-  const sub = document.getElementById('dash-subtitle');
-  if (sub) {
-    sub.textContent = intel.length
-      ? `Monitoring ${intel.length.toLocaleString()} localized intelligence records synced from Cloudflare.`
-      : 'Waiting for Cloudflare intelligence snapshot...';
-  }
-
-  // Global Threat Index Gauge
-  const gti = computeGlobalThreatIndex(intel);
-  const arc = document.getElementById('gti-arc');
   if (arc) {
-    const arcLen = 251.3;
-    arc.style.strokeDashoffset = String(arcLen - (arcLen * gti.score) / 100);
-    arc.style.stroke = gti.color;
+    arc.setAttribute('stroke-dashoffset', String(Math.round(185 - (185 * Math.min(100, indexVal)) / 100)));
+    arc.setAttribute('stroke', tm.color);
   }
-  document.getElementById('gti-score').textContent = intel.length ? String(gti.score) : '--';
-  document.getElementById('gti-score').style.color = gti.color;
+  if (gVal) gVal.textContent = String(indexVal);
+  if (badge) {
+    badge.className = `tag ${tm.cls}`;
+    badge.textContent = indexVal >= 75 ? 'CRITICAL' : indexVal >= 60 ? 'HIGH' : indexVal >= 45 ? 'ELEVATED' : 'GUARDED';
+  }
 
-  const badge = document.getElementById('gti-posture-badge');
-  badge.className = `tag ${gti.cls}`;
-  badge.textContent = gti.posture;
+  document.getElementById('dash-subtitle').textContent =
+    `Monitoring ${list.length.toLocaleString()} AI-verified intelligence records across ${sources.size} distinct sources.`;
+  document.getElementById('dash-updated').textContent =
+    store.lastSyncAt ? `Snapshot updated ${store.lastSyncAt.toLocaleTimeString()}` : 'Syncing...';
 
-  document.getElementById('gti-updated').textContent = store.lastSyncAt
-    ? `Snapshot updated ${store.lastSyncAt.toLocaleTimeString()}`
-    : 'No local snapshot yet';
-
-  // KPI Metrics
-  const last24h = intel.filter((n) => Date.now() - n.time <= 86400000).length;
-  const criticalItems = intel.filter((n) => (n.threat_analysis?.score ?? 0) >= 75);
-  const infraItems = intel.filter((n) => n.critical_infra);
-  const corridorItems = intel.filter((n) => n.geopolitics);
-  const verifiedItems = intel.filter((n) => n.corroborated);
-  const verifiedPct = intel.length ? Math.round((verifiedItems.length / intel.length) * 100) : 0;
-  const unreadAlerts = alerts.filter((a) => !a.read).length;
-  const activeCases = cases.filter((c) => c.status !== 'CLOSED').length;
-
-  document.getElementById('kpi-total').textContent = intel.length.toLocaleString();
-  document.getElementById('kpi-velocity').textContent = `${last24h.toLocaleString()} events in last 24h`;
-  document.getElementById('kpi-critical').textContent = criticalItems.length.toLocaleString();
-  document.getElementById('kpi-infra').textContent = `${infraItems.length} infra · ${corridorItems.length} corridor overlaps`;
-  document.getElementById('kpi-verified').textContent = verifiedItems.length.toLocaleString();
-  document.getElementById('kpi-verified-pct').textContent = `${verifiedPct}% multi-source corroborated`;
-  document.getElementById('kpi-ops').textContent = `${unreadAlerts} / ${activeCases}`;
-
-  // Hero highlights
-  const hl = document.getElementById('gti-highlights');
-  hl.innerHTML = `
-    <span class="tag tag-critical">${criticalItems.length} Critical Events</span>
-    <span class="tag tag-cyan">${corridorItems.length} Strategic Corridors</span>
-    <span class="tag tag-low">${verifiedItems.length} Corroborated Reports</span>
-    <span class="tag tag-neutral">${new Set(intel.map((n) => n.source)).size} Distinct Sources</span>
+  document.getElementById('hero-tags').innerHTML = `
+    <span class="tag tag-critical">${critical.length} Critical Events</span>
+    <span class="tag tag-brand">${corridors.length} Strategic Corridors</span>
+    <span class="tag tag-low">${corroborated.length} Corroborated Reports</span>
+    ${sanctioned.length ? `<span class="tag tag-high">${sanctioned.length} OpenSanctions Hits</span>` : ''}
+    <span class="tag tag-neutral">${sources.size} Sources</span>
   `;
 
-  // Category Pills
-  const catCounts = new Map();
-  intel.forEach((n) => catCounts.set(n.catLabel, (catCounts.get(n.catLabel) || 0) + 1));
-  const sortedCats = Array.from(catCounts.entries()).sort((a, b) => b[1] - a[1]);
-  const catWrap = document.getElementById('dash-categories');
-  catWrap.innerHTML = sortedCats.length
-    ? sortedCats.map(([cat, cnt]) => `<a class="cat-pill" href="./feed.html?cat=${encodeURIComponent(cat)}">${escapeHTML(cat)} <span>${cnt}</span></a>`).join('')
-    : '<div class="muted mono">No categories available yet.</div>';
+  document.getElementById('kpi-total').textContent = list.length.toLocaleString();
+  document.getElementById('kpi-24h').textContent = `${last24h.length.toLocaleString()} events in last 24h`;
+  document.getElementById('kpi-crit').textContent = String(critical.length);
+  document.getElementById('kpi-infra').textContent = `${infraHits.length} infra · ${corridors.length} corridor · ${sanctioned.length} sanctioned`;
+  document.getElementById('kpi-corr').textContent = String(corroborated.length);
+  document.getElementById('kpi-corr-pct').textContent = `${list.length ? Math.round((corroborated.length / list.length) * 100) : 0}% multi-source / vector verified`;
 
-  renderPriorityWire(intel);
-  renderHotspots(intel);
-  renderRecentAlerts(alerts);
-  renderActiveCases(cases);
+  const unreadAlerts = getAlerts().filter((a) => !a.read).length;
+  const openCases = getCases().filter((c) => c.status !== 'CLOSED').length;
+  document.getElementById('kpi-alerts').textContent = `${unreadAlerts} / ${openCases}`;
+
+  const catCounts = new Map();
+  list.forEach((n) => catCounts.set(n.catLabel, (catCounts.get(n.catLabel) || 0) + 1));
+  const sortedCats = Array.from(catCounts.entries()).sort((a, b) => b[1] - a[1]);
+  document.getElementById('domain-strip').innerHTML = sortedCats.length
+    ? sortedCats.map(([c, cnt]) => `<a class="domain-chip" href="./feed.html?cat=${encodeURIComponent(c)}"><span>${escapeHTML(c)}</span><span style="color:var(--brand);">${cnt}</span></a>`).join('')
+    : '<span class="muted mono" style="font-size:11.5px;">No domains synced yet.</span>';
+
+  renderPriorityWire(list);
+  renderHotspots(list);
 }
 
-function renderPriorityWire(intel) {
-  const wrap = document.getElementById('dash-wire');
-  let list = [...intel];
+function renderPriorityWire(list) {
+  const host = document.getElementById('priority-wire');
+  let subset = [...list];
+  if (wireFilter === 'crit') subset = subset.filter((n) => (n.threat_analysis?.score ?? 0) >= 75);
+  else if (wireFilter === 'infra') subset = subset.filter((n) => n.critical_infra || n.cable_landing || n.strategic_port || n.geopolitics || n.sanctionedHits?.length);
+  else if (wireFilter === 'verified') subset = subset.filter((n) => n.corroborated);
 
-  if (wireMode === 'critical') {
-    list = list.filter((n) => (n.threat_analysis?.score ?? 0) >= 75);
-  } else if (wireMode === 'strategic') {
-    list = list.filter((n) => n.critical_infra || n.geopolitics);
-  } else if (wireMode === 'verified') {
-    list = list.filter((n) => n.corroborated);
-  } else {
-    // Priority: blend recent critical/strategic items first
-    list.sort((a, b) => {
-      const aScore = (a.threat_analysis?.score ?? 30) + (a.critical_infra ? 20 : 0) + (a.corroborated ? 10 : 0);
-      const bScore = (b.threat_analysis?.score ?? 30) + (b.critical_infra ? 20 : 0) + (b.corroborated ? 10 : 0);
-      return bScore - aScore || b.time - a.time;
-    });
-  }
+  subset.sort((a, b) => ((b.threat_analysis?.score ?? 0) - (a.threat_analysis?.score ?? 0)) || (b.time - a.time));
+  const top = subset.slice(0, 10);
 
-  const top = list.slice(0, 12);
   if (!top.length) {
-    wrap.innerHTML = '<div class="empty-box">No transmissions match this priority filter.</div>';
+    host.innerHTML = '<div class="empty-box">No transmissions match this priority filter.</div>';
     return;
   }
 
-  wrap.innerHTML = '';
-  top.forEach((item) => {
-    const score = item.threat_analysis?.score;
+  host.innerHTML = '';
+  top.forEach((n) => {
+    const score = n.threat_analysis?.score ?? 30;
     const tm = threatMeta(score);
-    const sevCls = score >= 75 ? 'sev-crit' : score >= 60 ? 'sev-high' : score >= 45 ? 'sev-med' : 'sev-low';
-
-    const el = document.createElement('article');
-    el.className = `wire-item ${sevCls}`;
+    const el = document.createElement('div');
+    el.className = `wire-item ${score >= 75 ? 'crit' : score >= 60 ? 'high' : ''}`;
     el.innerHTML = `
-      <div class="wire-top">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span class="tag ${tm.cls}">${score != null ? `${tm.level} ${score}` : item.catLabel}</span>
-          ${item.corroborated ? '<span class="tag tag-low">VERIFIED</span>' : ''}
-          ${item.critical_infra ? '<span class="tag tag-critical">INFRA</span>' : ''}
-          ${item.geopolitics ? '<span class="tag tag-cyan">CORRIDOR</span>' : ''}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+          <span class="tag ${tm.cls}">${tm.level} ${score}</span>
+          <span class="tag tag-brand">${escapeHTML(n.loc.n)}</span>
+          ${n.corroborated ? '<span class="tag tag-low">VERIFIED</span>' : ''}
+          ${n.sanctionedHits?.length ? '<span class="tag tag-critical">SANCTIONED</span>' : ''}
+          ${n.critical_infra ? '<span class="tag tag-high">INFRA</span>' : ''}
         </div>
-        <span class="mono muted" style="font-size:10.5px;">${escapeHTML(formatTimeAgo(item.time))}</span>
+        <span class="mono muted" style="font-size:10.5px;">${formatTimeAgo(n.time)}</span>
       </div>
-      <h4 class="wire-title">${escapeHTML(item.title)}</h4>
-      <div class="wire-foot">
-        <span class="mono muted" style="font-size:11px;">${escapeHTML(item.source)} · <strong style="color:var(--text-primary);">${escapeHTML(item.loc.n)}</strong></span>
-        <div class="wire-actions">
-          <a class="btn btn-sm" href="./map.html?focus=${encodeURIComponent(item.id)}">Locate on Map</a>
-          <button class="btn btn-sm" data-pin="${escapeHTML(item.id)}">Pin to Case</button>
-          <a class="btn btn-ghost btn-sm" href="${escapeHTML(item.link)}" target="_blank" rel="noopener noreferrer">Source &nearr;</a>
+      <div style="font-weight:700;font-size:13.5px;line-height:1.35;margin-bottom:4px;">${escapeHTML(n.title)}</div>
+      ${n.ai_summary ? `<div class="muted" style="font-size:12px;line-height:1.45;margin-bottom:6px;">${escapeHTML(n.ai_summary)}</div>` : ''}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="mono muted" style="font-size:10.5px;">${escapeHTML(n.source)} · ${escapeHTML(n.catLabel)}</span>
+        <div style="display:flex;gap:6px;">
+          <a class="btn btn-sm" href="./map.html?focus=${encodeURIComponent(n.id)}">Locate</a>
+          <button class="btn btn-sm btn-pin">Pin to Case</button>
         </div>
       </div>
     `;
-    el.querySelector('[data-pin]')?.addEventListener('click', () => openPinToCaseModal(item));
-    wrap.appendChild(el);
+    el.querySelector('.btn-pin')?.addEventListener('click', () => openPinToCaseModal(n));
+    host.appendChild(el);
   });
 }
 
-function renderHotspots(intel) {
-  const wrap = document.getElementById('dash-hotspots');
+function renderHotspots(list) {
+  const host = document.getElementById('hotspot-list');
   const map = new Map();
-  intel.forEach((n) => {
-    const k = n.loc.n || 'Global';
-    if (!map.has(k)) map.set(k, { name: k, count: 0, maxThreat: 0 });
-    const entry = map.get(k);
-    entry.count += 1;
-    entry.maxThreat = Math.max(entry.maxThreat, n.threat_analysis?.score ?? 0);
+  list.forEach((n) => {
+    const k = n.loc?.n || 'Global';
+    if (!map.has(k)) map.set(k, { name: k, count: 0, maxScore: 0, sampleId: n.id });
+    const row = map.get(k);
+    row.count += 1;
+    row.maxScore = Math.max(row.maxScore, n.threat_analysis?.score ?? 0);
   });
 
-  const top = Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 7);
-  if (!top.length) {
-    wrap.innerHTML = '<div class="empty-box">No hotspot data available.</div>';
+  const ranked = Array.from(map.values())
+    .sort((a, b) => (b.count * 10 + b.maxScore) - (a.count * 10 + a.maxScore))
+    .slice(0, 10);
+
+  if (!ranked.length) {
+    host.innerHTML = '<div class="empty-box">No localized hotspots yet.</div>';
     return;
   }
 
-  const maxCount = top[0].count || 1;
-  wrap.innerHTML = top.map((h) => `
-    <a href="./feed.html?q=${encodeURIComponent(h.name)}" style="text-decoration:none;color:inherit;display:block;" class="hotspot-row">
-      <div class="hotspot-meta">
-        <span style="font-weight:600;">${escapeHTML(h.name)}</span>
-        <span class="mono muted" style="font-size:11px;">${h.count} events${h.maxThreat >= 75 ? ' · <strong style="color:#EF4444;">CRIT</strong>' : ''}</span>
+  const maxCount = Math.max(...ranked.map((r) => r.count), 1);
+  host.innerHTML = ranked.map((r) => `
+    <div class="hot-row">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+        <a href="./map.html?focus=${encodeURIComponent(r.sampleId)}" style="color:var(--text-primary);font-weight:600;text-decoration:none;">${escapeHTML(r.name)}</a>
+        <span class="mono muted" style="font-size:11px;">${r.count} events · <strong style="color:${threatMeta(r.maxScore).color};">MAX ${r.maxScore}</strong></span>
       </div>
-      <div class="hotspot-bar-bg">
-        <div class="hotspot-bar-fill" style="width:${Math.max(8, Math.round((h.count / maxCount) * 100))}%;"></div>
-      </div>
+      <div class="hot-bar-bg"><div class="hot-bar-fill" style="width:${Math.max(8, Math.round((r.count / maxCount) * 100))}%;"></div></div>
+    </div>
+  `).join('');
+}
+
+// =========================================================================
+// PERSISTENT 6-HOUR PDB BRIEFING (LOCAL CACHE + REFRESH + CLEAR)
+// =========================================================================
+function renderPdbCard() {
+  const metaEl = document.getElementById('pdb-meta');
+  const boxEl = document.getElementById('pdb-content');
+  const toggleBtn = document.getElementById('btn-pdb-toggle');
+
+  if (pdbCleared) {
+    metaEl.textContent = 'Briefing cleared locally — click Refresh Brief whenever you want to generate or reload.';
+    boxEl.textContent = 'PDB Executive Briefing cleared. Click "Refresh Brief" to load a fresh report from Cloudflare D1.';
+    if (toggleBtn) toggleBtn.classList.add('hidden');
+    return;
+  }
+
+  if (!latestPdb || !latestPdb.full_brief) {
+    metaEl.textContent = 'No automated 6-hour briefing cached yet — click "Refresh Brief".';
+    boxEl.textContent = latestPdb?.message || 'Click Refresh Brief to generate a Presidential Daily Brief style situation report from your D1 archive.';
+    if (toggleBtn) toggleBtn.classList.add('hidden');
+    return;
+  }
+
+  if (toggleBtn) toggleBtn.classList.remove('hidden');
+  const ts = latestPdb.created_at ? new Date(latestPdb.created_at).toLocaleString() : 'Recent';
+  metaEl.textContent = `Window: Last ${latestPdb.window_hours || 6}h · ${latestPdb.event_count || 0} reports fused · Provider: ${latestPdb.provider || 'AI'} · Saved ${ts}`;
+  boxEl.textContent = pdbExpanded
+    ? latestPdb.full_brief
+    : `BLUF: ${latestPdb.bluf}\n\n(Click "Expand Full Brief" for Escalating Theaters, Cyber Watch & 48h Outlook)`;
+  if (toggleBtn) toggleBtn.textContent = pdbExpanded ? 'Show BLUF Only' : 'Expand Full Brief';
+}
+
+async function loadPdb(forceRefresh = false) {
+  if (!forceRefresh) {
+    const cached = getPdbCache();
+    if (cached?.cleared) {
+      pdbCleared = true;
+      latestPdb = null;
+      renderPdbCard();
+      return;
+    }
+    if (cached?.data?.full_brief) {
+      pdbCleared = false;
+      latestPdb = cached.data;
+      pdbExpanded = Boolean(cached.expanded);
+      renderPdbCard();
+      return;
+    }
+  }
+
+  const btn = document.getElementById('btn-pdb-refresh');
+  if (btn) { btn.disabled = true; btn.textContent = forceRefresh ? 'Generating...' : 'Loading...'; }
+  try {
+    const fresh = await fetchPdbBriefing({ forceRefresh });
+    pdbCleared = false;
+    latestPdb = fresh;
+    if (fresh?.full_brief) {
+      if (forceRefresh) pdbExpanded = true;
+      savePdbCache(fresh, pdbExpanded);
+      if (forceRefresh) toast('Fresh 6-hour PDB briefing generated & saved', 'ok');
+    }
+    renderPdbCard();
+  } catch (err) {
+    document.getElementById('pdb-content').textContent = `Unable to load PDB briefing: ${err.message}`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Refresh Brief'; }
+  }
+}
+
+// =========================================================================
+// PERSISTENT "ASK YUDDHNITI" AI COPILOT (LOCAL CACHE + REFRESH + CLEAR)
+// =========================================================================
+function renderCopilotResult(entry) {
+  const wrap = document.getElementById('copilot-out');
+  const ansEl = document.getElementById('copilot-answer');
+  const citesEl = document.getElementById('copilot-cites');
+  const provEl = document.getElementById('copilot-provider');
+  const metaEl = document.getElementById('copilot-saved-meta');
+
+  if (!entry) {
+    wrap.classList.add('hidden');
+    ansEl.textContent = '';
+    citesEl.innerHTML = '';
+    if (provEl) provEl.textContent = 'Gemini / Llama 4 Scout';
+    return;
+  }
+
+  lastCopilotQuestion = entry.question || '';
+  const inp = document.getElementById('copilot-input');
+  if (inp && !inp.value.trim() && entry.question) inp.value = entry.question;
+
+  wrap.classList.remove('hidden');
+  ansEl.textContent = entry.answer || 'No response generated.';
+  if (provEl && entry.provider) provEl.textContent = `Answered by ${entry.provider}`;
+  if (metaEl) {
+    const timeStr = entry.savedAt ? new Date(entry.savedAt).toLocaleString() : 'Just now';
+    metaEl.textContent = `"${(entry.question || '').slice(0, 68)}${(entry.question || '').length > 68 ? '...' : ''}" · Saved ${timeStr}`;
+  }
+
+  const cites = Array.isArray(entry.citations) ? entry.citations : [];
+  citesEl.innerHTML = cites.map((c) => `
+    <a class="cite-pill" href="./map.html?focus=${encodeURIComponent(c.id)}" title="${escapeHTML(c.title)}">
+      <strong style="color:var(--brand);">[${escapeHTML(c.ref)}]</strong>
+      <span>${escapeHTML((c.location || 'Global').slice(0, 22))}</span>
+      <span style="color:${threatMeta(c.threat).color};">R${c.threat ?? '?'}</span>
     </a>
   `).join('');
 }
 
-function renderRecentAlerts(alerts) {
-  const wrap = document.getElementById('dash-alerts');
-  const top = alerts.slice(0, 4);
-  if (!top.length) {
-    wrap.innerHTML = '<div class="muted mono" style="font-size:11.5px;padding:8px 0;">No watchlist alerts triggered yet. Configure rules in Watchlists &amp; Alerts.</div>';
-    return;
+async function runCopilot(questionText) {
+  const q = String(questionText || '').trim();
+  if (!q) return toast('Enter an intelligence question first', 'err');
+
+  const btn = document.getElementById('btn-copilot-ask');
+  const refBtn = document.getElementById('btn-copilot-refresh');
+  const wrap = document.getElementById('copilot-out');
+  const ansEl = document.getElementById('copilot-answer');
+  const citesEl = document.getElementById('copilot-cites');
+  const metaEl = document.getElementById('copilot-saved-meta');
+
+  lastCopilotQuestion = q;
+  btn.disabled = true;
+  if (refBtn) refBtn.disabled = true;
+  btn.textContent = 'Analyzing D1...';
+  wrap.classList.remove('hidden');
+  if (metaEl) metaEl.textContent = 'Querying Cloudflare D1 Archive...';
+  ansEl.textContent = `Querying Cloudflare D1 Archive and synthesizing answer for: "${q}"...`;
+  citesEl.innerHTML = '';
+
+  try {
+    const res = await askYuddhnitiCopilot(q);
+    const saved = saveCopilotCache({
+      question: q,
+      answer: res.answer || 'No response generated.',
+      provider: res.provider || 'AI',
+      citations: res.citations || []
+    });
+    renderCopilotResult(saved);
+    toast('Copilot briefing generated & persisted locally', 'ok');
+  } catch (err) {
+    ansEl.textContent = `AI Copilot failed: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    if (refBtn) refBtn.disabled = false;
+    btn.textContent = 'Ask AI';
   }
-  wrap.innerHTML = top.map((a) => `
-    <a class="mini-row" href="./map.html?focus=${encodeURIComponent(a.intelId)}">
-      <div style="min-width:0;">
-        <div style="font-size:12px;font-weight:600;">${escapeHTML(a.title)}</div>
-        <div class="mono muted" style="font-size:10.5px;margin-top:2px;">Rule: ${escapeHTML(a.ruleName)} · ${escapeHTML(a.location)}</div>
-      </div>
-      <span class="tag ${a.read ? 'tag-neutral' : 'tag-critical'}">${a.read ? 'READ' : 'NEW'}</span>
-    </a>
-  `).join('');
 }
 
-function renderActiveCases(cases) {
-  const wrap = document.getElementById('dash-cases');
-  const open = cases.filter((c) => c.status !== 'CLOSED').slice(0, 4);
-  if (!open.length) {
-    wrap.innerHTML = '<div class="muted mono" style="font-size:11.5px;padding:8px 0;">No active investigations. Click "+ New Case" to start one.</div>';
+async function loadSpaceWeather() {
+  const el = document.getElementById('swpc-strip');
+  if (!el) return;
+  const sw = await fetchNoaaSpaceWeather();
+  if (!sw) {
+    el.textContent = 'NOAA Space Weather: Unavailable (offline)';
     return;
   }
-  wrap.innerHTML = open.map((c) => `
-    <a class="mini-row" href="./cases.html?id=${encodeURIComponent(c.id)}">
-      <div style="min-width:0;">
-        <div style="font-size:12.5px;font-weight:700;">${escapeHTML(c.title)}</div>
-        <div class="mono muted" style="font-size:10.5px;margin-top:2px;">${escapeHTML(c.id)} · ${c.items.length} pinned · ${c.notes.length} notes</div>
-      </div>
-      <span class="tag ${c.priority === 'P1' ? 'tag-critical' : 'tag-brand'}">${escapeHTML(c.priority)}</span>
-    </a>
-  `).join('');
+  const kpColor = (sw.kpIndex ?? 0) >= 5 ? 'var(--sev-critical)' : (sw.kpIndex ?? 0) >= 4 ? 'var(--sev-medium)' : 'var(--sev-low)';
+  el.innerHTML = `
+    <span><strong>NOAA SWPC:</strong></span>
+    <span style="color:${kpColor};">Kp ${sw.kpIndex ?? '--'}</span>
+    <span>Radio R${sw.radioBlackout.scale} (${escapeHTML(sw.radioBlackout.text)})</span>
+    <span>Solar S${sw.solarRadiation.scale}</span>
+    <span>Geomag G${sw.geomagnetic.scale}</span>
+  `;
 }
 
 async function init() {
   await bootEnterprisePage({ pageId: 'dashboard', title: 'Executive Briefing' });
 
-  document.querySelectorAll('#wire-tabs .wire-tab').forEach((btn) => {
+  document.getElementById('btn-dash-csv')?.addEventListener('click', () => exportIntelCSV(store.intel, 'Yuddhniti_Executive'));
+  document.getElementById('btn-dash-stix')?.addEventListener('click', () => exportSTIXBundle(store.intel.slice(0, 200), 'Yuddhniti_STIX21'));
+
+  document.querySelectorAll('#wire-tabs button').forEach((btn) => {
     btn.addEventListener('click', () => {
-      wireMode = btn.dataset.mode;
-      document.querySelectorAll('#wire-tabs .wire-tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
+      wireFilter = btn.dataset.w;
+      document.querySelectorAll('#wire-tabs button').forEach((b) => b.classList.remove('btn-primary'));
+      btn.classList.add('btn-primary');
       renderPriorityWire(store.intel);
     });
   });
 
-  document.getElementById('btn-dash-csv')?.addEventListener('click', () => {
-    if (!store.intel.length) return toast('No local intelligence loaded yet', 'err');
-    exportIntelCSV(store.intel, 'Yuddhniti_Executive_Brief');
+  // Copilot events + auto-restore saved briefing
+  const copilotIn = document.getElementById('copilot-input');
+  document.getElementById('btn-copilot-ask')?.addEventListener('click', () => runCopilot(copilotIn.value));
+  copilotIn?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runCopilot(copilotIn.value); });
+  document.querySelectorAll('.copilot-preset').forEach((b) => {
+    b.addEventListener('click', () => {
+      copilotIn.value = b.dataset.q;
+      runCopilot(b.dataset.q);
+    });
+  });
+  document.getElementById('btn-copilot-refresh')?.addEventListener('click', () => {
+    const q = copilotIn.value.trim() || lastCopilotQuestion;
+    if (q) runCopilot(q);
+  });
+  document.getElementById('btn-copilot-clear')?.addEventListener('click', () => {
+    clearCopilotCache();
+    lastCopilotQuestion = '';
+    copilotIn.value = '';
+    renderCopilotResult(null);
+    toast('Copilot briefing cleared', 'ok');
   });
 
-  document.getElementById('btn-dash-stix')?.addEventListener('click', () => {
-    if (!store.intel.length) return toast('No local intelligence loaded yet', 'err');
-    exportSTIXBundle(store.intel.slice(0, 200), 'Yuddhniti_STIX21');
-  });
+  const savedCopilot = getCopilotCache();
+  if (savedCopilot) renderCopilotResult(savedCopilot);
 
-  document.getElementById('btn-dash-new-case')?.addEventListener('click', () => {
-    const title = prompt('Enter new Investigation Casefile title:');
-    if (!title || !title.trim()) return;
-    const created = createCase({ title });
-    updateSidebarBadges();
-    renderActiveCases(getCases());
-    toast(`Created investigation ${created.id}`, 'ok');
+  // PDB events + auto-restore saved briefing
+  document.getElementById('btn-pdb-toggle')?.addEventListener('click', () => {
+    pdbExpanded = !pdbExpanded;
+    setPdbExpanded(pdbExpanded);
+    renderPdbCard();
+  });
+  document.getElementById('btn-pdb-refresh')?.addEventListener('click', () => loadPdb(true));
+  document.getElementById('btn-pdb-clear')?.addEventListener('click', () => {
+    clearPdbCache();
+    pdbCleared = true;
+    latestPdb = null;
+    renderPdbCard();
+    toast('PDB Executive Briefing cleared', 'ok');
   });
 
   onData('intel:updated', renderDashboard);
-  renderDashboard();
+  renderDashboard(store.intel);
+
+  loadPdb(false);
+  loadSpaceWeather();
 }
 
 init();

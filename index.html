@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#070A0F" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>Executive Briefing — Yuddhniti Enterprise OSINT</title>
@@ -11,224 +11,249 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="stylesheet" href="./css/enterprise.css" />
   <style>
-    .gti-hero {
-      display: grid;
-      grid-template-columns: 220px 1fr auto;
-      gap: 20px;
-      align-items: center;
-      background: linear-gradient(135deg, var(--bg-card) 0%, rgba(99, 102, 241, 0.08) 100%);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-lg);
-      padding: 18px 22px;
+    .dash-head {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
     }
-    .gauge-wrap { position: relative; width: 190px; height: 112px; margin: 0 auto; }
-    .gauge-wrap svg { width: 100%; height: 100%; overflow: visible; }
-    .gauge-center {
-      position: absolute; bottom: 4px; left: 0; right: 0;
-      text-align: center; line-height: 1.1;
+    .hero-posture {
+      display: grid; grid-template-columns: 190px 1fr auto; gap: 20px; align-items: center;
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(6, 182, 212, 0.04));
     }
-    .gauge-score { font-family: var(--font-mono); font-size: 32px; font-weight: 800; }
-    .gauge-label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 1px; color: var(--text-muted); }
+    .gauge-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .hero-actions { display: flex; flex-direction: column; gap: 8px; min-width: 170px; }
 
-    .hero-summary h2 { margin: 0 0 6px 0; font-size: 18px; font-weight: 800; }
-    .hero-summary p { margin: 0 0 12px 0; color: var(--text-secondary); font-size: 13px; max-width: 620px; }
-    .hero-quick-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-    .hero-cta-col { display: flex; flex-direction: column; gap: 8px; min-width: 175px; }
-
-    .wire-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-    .wire-tab {
-      padding: 4px 10px; border-radius: var(--radius-sm);
-      border: 1px solid var(--border-subtle); background: var(--bg-elevated);
-      color: var(--text-secondary); font-family: var(--font-mono);
-      font-size: 10.5px; font-weight: 700; cursor: pointer;
+    .copilot-bar {
+      display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
     }
-    .wire-tab.active { background: var(--brand-dim); border-color: var(--border-focus); color: #A5B4FC; }
-
-    .wire-list { display: flex; flex-direction: column; gap: 8px; }
-    .wire-item {
-      padding: 12px 14px;
-      border-radius: var(--radius-md);
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-subtle);
+    .copilot-out-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-top: 12px; padding: 7px 11px;
+      background: var(--bg-elevated); border: 1px solid var(--border-strong);
+      border-bottom: none; border-radius: var(--radius-md) var(--radius-md) 0 0;
+    }
+    .copilot-answer {
+      padding: 12px 14px; border-radius: 0 0 var(--radius-md) var(--radius-md);
+      background: var(--bg-app); border: 1px solid var(--border-strong);
       border-left: 3px solid var(--brand);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
+      font-size: 13px; line-height: 1.6; white-space: pre-wrap;
     }
-    .wire-item.sev-crit { border-left-color: var(--sev-critical); }
-    .wire-item.sev-high { border-left-color: var(--sev-high); }
-    .wire-item.sev-med { border-left-color: var(--sev-medium); }
-    .wire-item.sev-low { border-left-color: var(--sev-low); }
-
-    .wire-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .wire-title { font-size: 13.5px; font-weight: 700; color: var(--text-primary); line-height: 1.38; margin: 0; }
-    .wire-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
-    .wire-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-
-    .hotspot-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
-    .hotspot-meta { display: flex; justify-content: space-between; font-size: 12px; }
-    .hotspot-bar-bg { height: 6px; border-radius: 999px; background: var(--bg-app); overflow: hidden; }
-    .hotspot-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--brand), var(--cyan)); }
-
-    .mini-row {
-      padding: 9px 11px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-subtle);
-      margin-bottom: 8px;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 10px;
-      text-decoration: none;
-      color: inherit;
+    .cite-strip {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;
     }
-    .mini-row:hover { border-color: var(--border-strong); background: var(--bg-hover); }
-
-    .cat-strip { display: flex; flex-wrap: wrap; gap: 8px; }
-    .cat-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 11px; border-radius: var(--radius-md);
+    .cite-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 8px; border-radius: 4px;
       background: var(--bg-elevated); border: 1px solid var(--border-subtle);
-      text-decoration: none; color: var(--text-primary);
-      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      color: var(--text-secondary); font-family: var(--font-mono); font-size: 10.5px;
+      text-decoration: none;
     }
-    .cat-pill:hover { border-color: var(--border-focus); }
-    .cat-pill span { color: var(--brand); font-weight: 800; }
+    .cite-pill:hover { border-color: var(--brand); color: var(--text-primary); }
 
-    @media (max-width: 980px) {
-      .gti-hero { grid-template-columns: 1fr; text-align: center; }
-      .hero-quick-chips { justify-content: center; }
-      .hero-cta-col { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+    .pdb-box {
+      padding: 12px 14px; border-radius: var(--radius-md);
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--cyan);
+      font-size: 13px; line-height: 1.62; white-space: pre-wrap;
+    }
+    .swpc-strip {
+      display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+      font-family: var(--font-mono); font-size: 11px;
+    }
+
+    .kpi-row {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0;
+    }
+    .kpi-card {
+      padding: 14px 16px; border-radius: var(--radius-md);
+      background: var(--bg-card); border: 1px solid var(--border-subtle);
+    }
+    .kpi-lbl { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); letter-spacing: 0.7px; }
+    .kpi-val { font-family: var(--font-mono); font-size: 26px; font-weight: 800; margin: 4px 0 2px; }
+    .kpi-sub { font-size: 11.5px; color: var(--text-secondary); }
+
+    .domain-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+    .domain-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 11px; border-radius: 6px;
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      color: var(--text-primary); font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+      text-decoration: none;
+    }
+    .domain-chip:hover { border-color: var(--brand); background: var(--brand-dim); }
+
+    .dash-two-col {
+      display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; margin-top: 14px;
+    }
+    .wire-item {
+      padding: 11px 12px; border-radius: var(--radius-md);
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand); margin-bottom: 8px;
+    }
+    .wire-item.crit { border-left-color: var(--sev-critical); }
+    .wire-item.high { border-left-color: var(--sev-high); }
+
+    .hot-row { margin-bottom: 10px; }
+    .hot-bar-bg { height: 6px; border-radius: 999px; background: var(--bg-app); overflow: hidden; margin-top: 4px; }
+    .hot-bar-fill { height: 100%; background: linear-gradient(90deg, var(--brand), var(--cyan)); border-radius: 999px; }
+
+    @media (max-width: 960px) {
+      .hero-posture { grid-template-columns: 1fr; }
+      .hero-actions { flex-direction: row; flex-wrap: wrap; }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dash-two-col { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div id="page-content">
-    <div class="page-wrap">
-      <div class="page-head">
-        <div>
-          <h1>Executive Intelligence Briefing</h1>
-          <p id="dash-subtitle">Synthesizing live global threat telemetry from local Cloudflare snapshot...</p>
-        </div>
-        <div class="page-actions">
-          <button id="btn-dash-csv" class="btn">Export CSV</button>
-          <button id="btn-dash-stix" class="btn">Export STIX 2.1</button>
-          <a href="./map.html" class="btn btn-primary">Launch GEOINT Map &rarr;</a>
-        </div>
+    <div class="dash-head">
+      <div>
+        <h1 class="page-title" style="margin:0;">Executive Intelligence Briefing</h1>
+        <p id="dash-subtitle" class="muted" style="margin:4px 0 0;font-size:12.5px;">Syncing AI-verified global intelligence from Cloudflare Worker v5.1...</p>
+      </div>
+      <div class="page-actions">
+        <button id="btn-dash-csv" class="btn btn-sm">Export CSV</button>
+        <button id="btn-dash-stix" class="btn btn-sm">Export STIX 2.1</button>
+        <a class="btn btn-sm" href="./wall.html">Wall Mode</a>
+        <a class="btn btn-sm btn-primary" href="./map.html">Launch GEOINT Map &rarr;</a>
+      </div>
+    </div>
+
+    <!-- GLOBAL THREAT POSTURE HERO -->
+    <section class="card hero-posture">
+      <div class="gauge-wrap">
+        <svg xmlns="http://www.w3.org/2000/svg" width="150" height="92" viewBox="0 0 150 92">
+          <path d="M 16 80 A 59 59 0 0 1 134 80" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="11" stroke-linecap="round" />
+          <path id="gauge-arc" d="M 16 80 A 59 59 0 0 1 134 80" fill="none" stroke="#10B981" stroke-width="11" stroke-linecap="round" stroke-dasharray="185" stroke-dashoffset="185" />
+          <text id="gauge-val" x="75" y="66" text-anchor="middle" fill="currentColor" font-family="monospace" font-size="26" font-weight="800">--</text>
+          <text x="75" y="83" text-anchor="middle" fill="#94A3B8" font-family="monospace" font-size="9" letter-spacing="1">THREAT INDEX</text>
+        </svg>
       </div>
 
-      <!-- GLOBAL THREAT INDEX HERO -->
-      <section class="gti-hero">
-        <div class="gauge-wrap">
-          <svg viewBox="0 0 200 115" aria-label="Global Threat Index">
-            <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="14" stroke-linecap="round"/>
-            <path id="gti-arc" d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#6366F1" stroke-width="14" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3"/>
-          </svg>
-          <div class="gauge-center">
-            <div id="gti-score" class="gauge-score">--</div>
-            <div class="gauge-label">THREAT INDEX</div>
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+          <span id="posture-badge" class="tag tag-low">GUARDED</span>
+          <span id="dash-updated" class="mono muted" style="font-size:11px;">Waiting for snapshot...</span>
+        </div>
+        <h2 style="margin:0 0 6px;font-size:18px;font-weight:800;">Global Threat Posture Overview</h2>
+        <p class="muted" style="margin:0 0 10px;font-size:12.5px;line-height:1.5;">
+          100% AI-gated OSINT fusion across Gemini 3.5 Flash-Lite, Cloudflare Vectorize semantic clustering, OpenSanctions screening, and strategic infrastructure proximity.
+        </p>
+        <div id="hero-tags" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+        <div id="swpc-strip" class="swpc-strip muted">Space Weather (NOAA SWPC): Loading...</div>
+      </div>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="./feed.html">Open Triage Desk</a>
+        <a class="btn" href="./cases.html">Investigation Cases</a>
+        <a class="btn" href="./alerts.html">Watchlist Rules</a>
+      </div>
+    </section>
+
+    <!-- ASK YUDDHNITI AI COPILOT (PERSISTENT CACHE + REFRESH / CLEAR) -->
+    <section class="card" style="margin-top:14px;">
+      <div class="card-head" style="flex-wrap:wrap;">
+        <h3 class="card-title" style="margin:0;">Ask Yuddhniti — AI Intelligence Copilot (D1 Archive Grounded)</h3>
+        <span id="copilot-provider" class="mono muted" style="font-size:10.5px;">Gemini / Llama 4 Scout</span>
+      </div>
+      <div class="copilot-bar">
+        <input id="copilot-input" class="input" style="flex:1;min-width:240px;" placeholder="Ask anything across your verified archive (e.g. 'What naval or missile activity occurred near Hormuz or Israel in the last 48h?')" />
+        <button id="btn-copilot-ask" class="btn btn-primary">Ask AI</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        <button class="btn btn-ghost btn-sm copilot-preset" data-q="Summarize the highest-risk military or conflict events in the last 24 hours.">Top 24h Threats</button>
+        <button class="btn btn-ghost btn-sm copilot-preset" data-q="What recent security, defense, or border developments involve India or South Asia?">India &amp; South Asia</button>
+        <button class="btn btn-ghost btn-sm copilot-preset" data-q="List any active cyberattacks, CVEs, telecom outages, or infrastructure disruptions.">Cyber &amp; Infra Watch</button>
+        <button class="btn btn-ghost btn-sm copilot-preset" data-q="Summarize maritime chokepoint or Red Sea and Hormuz shipping security incidents.">Maritime Chokepoints</button>
+      </div>
+      <div id="copilot-out" class="hidden">
+        <div class="copilot-out-head">
+          <div class="mono muted" style="font-size:10.5px;">
+            <strong style="color:var(--brand);">SAVED AI BRIEF</strong>
+            <span id="copilot-saved-meta" style="margin-left:8px;"></span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-copilot-refresh" class="btn btn-sm" style="height:24px;font-size:11px;">Refresh</button>
+            <button id="btn-copilot-clear" class="btn btn-sm btn-danger" style="height:24px;font-size:11px;">Clear</button>
           </div>
         </div>
+        <div id="copilot-answer" class="copilot-answer"></div>
+        <div id="copilot-cites" class="cite-strip"></div>
+      </div>
+    </section>
 
-        <div class="hero-summary">
-          <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap;">
-            <span id="gti-posture-badge" class="tag tag-brand">ASSESSING</span>
-            <span id="gti-updated" class="mono muted" style="font-size:11px;">Waiting for local cache...</span>
+    <!-- AUTOMATED 6-HOUR PDB EXECUTIVE BRIEFING (PERSISTENT CACHE + REFRESH / CLEAR) -->
+    <section class="card" style="margin-top:14px;">
+      <div class="card-head" style="flex-wrap:wrap;">
+        <div>
+          <h3 class="card-title" style="margin:0;">Scheduled Intelligence Situation Report (6-Hour PDB Brief)</h3>
+          <div id="pdb-meta" class="mono muted" style="font-size:10.5px;margin-top:2px;">Loading latest automated briefing...</div>
+        </div>
+        <div class="page-actions" style="flex-wrap:wrap;">
+          <button id="btn-pdb-toggle" class="btn btn-sm">Expand Full Brief</button>
+          <button id="btn-pdb-refresh" class="btn btn-sm btn-primary">Refresh Brief</button>
+          <button id="btn-pdb-clear" class="btn btn-sm btn-danger">Clear</button>
+        </div>
+      </div>
+      <div id="pdb-content" class="pdb-box">Fetching scheduled PDB assessment...</div>
+    </section>
+
+    <!-- 4 KPI SUMMARY CARDS -->
+    <section class="kpi-row">
+      <div class="kpi-card">
+        <div class="kpi-lbl">AI-VERIFIED TRANSMISSIONS</div>
+        <div id="kpi-total" class="kpi-val">0</div>
+        <div id="kpi-24h" class="kpi-sub">0 events in last 24h</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">CRITICAL RISK (75+)</div>
+        <div id="kpi-crit" class="kpi-val" style="color:var(--sev-critical);">0</div>
+        <div id="kpi-infra" class="kpi-sub">0 infra · 0 corridor · 0 sanctioned</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">CORROBORATED INTEL</div>
+        <div id="kpi-corr" class="kpi-val" style="color:var(--sev-low);">0</div>
+        <div id="kpi-corr-pct" class="kpi-sub">0% multi-source / vector verified</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">WATCHLIST ALERTS / CASES</div>
+        <div id="kpi-alerts" class="kpi-val" style="color:var(--brand);">0 / 0</div>
+        <div class="kpi-sub">Unread alerts · Open cases</div>
+      </div>
+    </section>
+
+    <!-- INTELLIGENCE DOMAINS -->
+    <section class="card">
+      <div class="card-head">
+        <h3 class="card-title">Intelligence Domains (Click to Filter in Triage Desk)</h3>
+        <a class="btn btn-ghost btn-sm" href="./analytics.html">Full Analytics &rarr;</a>
+      </div>
+      <div id="domain-strip" class="domain-strip"></div>
+    </section>
+
+    <!-- PRIORITY WIRE + GEOPOLITICAL HOTSPOTS -->
+    <section class="dash-two-col">
+      <div class="card">
+        <div class="card-head" style="flex-wrap:wrap;">
+          <h3 class="card-title">Priority Intelligence Wire</h3>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;" id="wire-tabs">
+            <button class="btn btn-sm btn-primary" data-w="top">Top Priority</button>
+            <button class="btn btn-sm" data-w="crit">Critical 75+</button>
+            <button class="btn btn-sm" data-w="infra">Infra &amp; Sanctioned</button>
+            <button class="btn btn-sm" data-w="verified">Verified</button>
           </div>
-          <h2 id="gti-headline">Global Threat Posture Overview</h2>
-          <p id="gti-desc">Evaluating incoming Cloudflare intelligence records across threat severity, infrastructure proximity, and multi-source corroboration.</p>
-          <div id="gti-highlights" class="hero-quick-chips"></div>
         </div>
+        <div id="priority-wire"><div class="empty-box">Waiting for AI intelligence stream...</div></div>
+      </div>
 
-        <div class="hero-cta-col">
-          <a href="./feed.html" class="btn btn-primary">Open Triage Desk</a>
-          <a href="./cases.html" class="btn">Investigation Cases</a>
-          <a href="./alerts.html" class="btn">Watchlist Rules</a>
-        </div>
-      </section>
-
-      <!-- 4 EXECUTIVE KPI CARDS -->
-      <section class="grid-4">
-        <div class="kpi-box">
-          <span class="kpi-label">Active Transmissions</span>
-          <span id="kpi-total" class="kpi-val">0</span>
-          <span id="kpi-velocity" class="kpi-sub">Loaded in local DB</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Critical Risk (75+)</span>
-          <span id="kpi-critical" class="kpi-val" style="color:var(--sev-critical);">0</span>
-          <span id="kpi-infra" class="kpi-sub">0 near critical infra</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Corroborated Intel</span>
-          <span id="kpi-verified" class="kpi-val" style="color:var(--sev-low);">0</span>
-          <span id="kpi-verified-pct" class="kpi-sub">0% multi-source verified</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Watchlist Alerts / Cases</span>
-          <span id="kpi-ops" class="kpi-val" style="color:var(--cyan);">0 / 0</span>
-          <span class="kpi-sub">Unread alerts · Open cases</span>
-        </div>
-      </section>
-
-      <!-- CATEGORY DISTRIBUTION STRIP -->
-      <section class="card">
+      <div class="card">
         <div class="card-head">
-          <h3 class="card-title">Intelligence Domains (Click to Filter in Triage Desk)</h3>
-          <a href="./analytics.html" class="btn btn-ghost btn-sm">Full Analytics &rarr;</a>
+          <h3 class="card-title">Active Geopolitical Hotspots</h3>
+          <a class="btn btn-ghost btn-sm" href="./map.html">Map &rarr;</a>
         </div>
-        <div id="dash-categories" class="cat-strip">
-          <div class="muted mono" style="font-size:11.5px;">Awaiting telemetry...</div>
-        </div>
-      </section>
-
-      <!-- MAIN 2-COLUMN OPERATIONAL BRIEFING -->
-      <section class="grid-2-1">
-        <!-- LEFT: PRIORITY BREAKING WIRE -->
-        <div class="card">
-          <div class="card-head" style="flex-wrap:wrap;">
-            <h3 class="card-title">Priority Intelligence Wire</h3>
-            <div class="wire-tabs" id="wire-tabs">
-              <button class="wire-tab active" data-mode="priority">Top Priority</button>
-              <button class="wire-tab" data-mode="critical">Critical 75+</button>
-              <button class="wire-tab" data-mode="strategic">Infra &amp; Corridors</button>
-              <button class="wire-tab" data-mode="verified">Verified</button>
-            </div>
-          </div>
-          <div id="dash-wire" class="wire-list">
-            <div class="empty-box">Loading priority wire...</div>
-          </div>
-        </div>
-
-        <!-- RIGHT: HOTSPOTS, ALERTS & ACTIVE CASES -->
-        <div style="display:flex;flex-direction:column;gap:14px;">
-          <div class="card">
-            <div class="card-head">
-              <h3 class="card-title">Active Geopolitical Hotspots</h3>
-              <a href="./map.html" class="btn btn-ghost btn-sm">Map &rarr;</a>
-            </div>
-            <div id="dash-hotspots"><div class="empty-box">Calculating hotspots...</div></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h3 class="card-title">Recent Watchlist Triggers</h3>
-              <a href="./alerts.html" class="btn btn-ghost btn-sm">All Alerts &rarr;</a>
-            </div>
-            <div id="dash-alerts"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h3 class="card-title">Active Investigation Casefiles</h3>
-              <button id="btn-dash-new-case" class="btn btn-sm">+ New Case</button>
-            </div>
-            <div id="dash-cases"></div>
-          </div>
-        </div>
-      </section>
-    </div>
+        <div id="hotspot-list"><div class="empty-box">Computing hotspot intensity...</div></div>
+      </div>
+    </section>
   </div>
 
   <script src="./vendor/purify.min.js"></script>

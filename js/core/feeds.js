@@ -1,17 +1,22 @@
 /* ==========================================================================
-   YUDDHNITI MULTI-DOMAIN OSINT DATA HUB (v3.3)
+   YUDDHNITI MULTI-DOMAIN OSINT DATA HUB (v4.0 — WORKER v5.0 INTEGRATED)
    1. Curated Military Bases: Live Google Sheet CSV First (6s Timeout) ->
-      Automatic Local GeoJSON Fallback (./data/tactical-airbases.geojson &
-      ./data/army-bases.geojson)
-   2. Local Static Datasets: WRI Power Plants, TeleGeography Cables & Landings,
-      OurAirports Airbases, Natural Earth Countries, CISA KEV
-   3. Free Live No-Key APIs: IODA v2 (/events + /summary) + RIPEstat BGP
-      Fallback, GDELT 2.0, CelesTrak OMM Satellites, USGS Seismic, NASA EONET,
-      RainViewer Radar, OpenSky ADS-B, Cloudflare DoH, RDAP
-   4. Optional Free-Key APIs: ReliefWeb v2, abuse.ch ThreatFox, NASA FIRMS
+      Automatic Local GeoJSON Fallback (AirBaseDB & ArmyBaseDB)
+   2. Local Static Datasets: NGA Strategic Ports, OpenSanctions Watchlist,
+      WRI Power Plants, TeleGeography Cables & Landings, OurAirports,
+      Natural Earth Countries, CISA KEV
+   3. Worker v5.0 AI & Intelligence APIs: 6h PDB Briefing, Ask Yuddhniti
+      Copilot, Multimodal Vision Triage, Directional Graph Triples,
+      Vectorize Similar Incidents, Cloudflare Radar, Netlas.io
+   4. Free Live Multi-Domain APIs: NASA GIBS (True Color + Nighttime Lights),
+      adsb.lol Military ADS-B, Shodan InternetDB, NOAA Space Weather, crt.sh,
+      IODA v2 + RIPEstat BGP, GDELT 2.0, CelesTrak, USGS, NASA EONET,
+      RainViewer, OpenSky, Cloudflare DoH, RDAP, ReliefWeb, ThreatFox
    ========================================================================== */
 
 import { getSettings } from './db.js';
+
+const DEFAULT_WORKER_URL = 'https://osint-aggregator.sakariyag50.workers.dev/';
 
 const CURATED_SHEET_URLS = {
   tacticalAirbases: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSGDHgHF6njpPsmVwKteXSVje1nPVh980bK6MnQgJ_aGDOi9vP_ag6JMgGBgKFrE74W1DjxgzI742rD/pub?gid=223259317&single=true&output=csv',
@@ -21,6 +26,11 @@ const CURATED_SHEET_URLS = {
 const memCache = new Map();
 let iodaBackoffUntil = 0;
 
+function getWorkerBase() {
+  const raw = (getSettings().workerUrl || DEFAULT_WORKER_URL).trim();
+  return raw.endsWith('/') ? raw : `${raw}/`;
+}
+
 async function fetchCached(key, fetcher, ttlMs = 300000) {
   const hit = memCache.get(key);
   if (hit && Date.now() - hit.at < ttlMs) return hit.data;
@@ -29,7 +39,7 @@ async function fetchCached(key, fetcher, ttlMs = 300000) {
   return data;
 }
 
-async function fetchWithTimeout(url, init = {}, timeoutMs = 6000) {
+async function fetchWithTimeout(url, init = {}, timeoutMs = 7000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -39,10 +49,14 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 6000) {
   }
 }
 
-function maybeProxy(url) {
-  const proxy = (getSettings().corsProxyUrl || '').trim();
-  if (!proxy) return url;
-  return proxy.includes('{url}') ? proxy.replace('{url}', encodeURIComponent(url)) : `${proxy}${encodeURIComponent(url)}`;
+function viaWorkerProxy(targetUrl) {
+  const customProxy = (getSettings().corsProxyUrl || '').trim();
+  if (customProxy) {
+    return customProxy.includes('{url}')
+      ? customProxy.replace('{url}', encodeURIComponent(targetUrl))
+      : `${customProxy}${encodeURIComponent(targetUrl)}`;
+  }
+  return `${getWorkerBase()}proxy?url=${encodeURIComponent(targetUrl)}`;
 }
 
 // RFC-4180 CSV parser (handles commas, escaped quotes, and multiline Details cells)
@@ -87,7 +101,6 @@ function parseCSVRows(text) {
   return rows;
 }
 
-// Supports DMS (26°16'15"N 50°38'01"E), DM, and plain Decimal Degrees (26.2708, 50.6336)
 function parseCoordsString(str) {
   if (!str) return null;
   const nums = str.match(/-?\d+(?:\.\d+)?/g);
@@ -116,7 +129,6 @@ function parseCoordsString(str) {
     return null;
   }
 
-  // Fallback: plain decimal "lat, lng"
   if (nums && nums.length === 2) {
     const lat = parseFloat(nums[0]);
     const lng = parseFloat(nums[1]);
@@ -130,11 +142,8 @@ function parseCoordsString(str) {
 // =========================================================================
 // 1. CURATED MILITARY BASES (LIVE GOOGLE SHEET FIRST -> AUTO LOCAL FALLBACK)
 // =========================================================================
-
-// Curated Tactical Airbases (AirBaseDB)
 export function loadTacticalAirbases() {
   return fetchCached('tactical-airbases', async () => {
-    // Priority 1: Live Google Sheet CSV
     try {
       const res = await fetchWithTimeout(CURATED_SHEET_URLS.tacticalAirbases, { cache: 'no-store' }, 6000);
       if (res.ok) {
@@ -160,24 +169,17 @@ export function loadTacticalAirbases() {
             });
           }
           if (features.length > 0) {
-            console.info(`[Yuddhniti Feeds] AirBaseDB loaded LIVE from Google Sheet (${features.length} bases).`);
             return { type: 'FeatureCollection', _source: 'LIVE_SHEET', features };
           }
         }
       }
-    } catch (err) {
-      console.warn('[Yuddhniti Feeds] Live AirBaseDB CSV unreachable — switching to local fallback.', err?.message || err);
-    }
+    } catch {}
 
-    // Priority 2: Automatic Local Offline GeoJSON Fallback
     try {
       const local = await fetch('./data/tactical-airbases.geojson');
       if (local.ok) {
         const gj = await local.json();
-        if (Array.isArray(gj?.features) && gj.features.length) {
-          console.info(`[Yuddhniti Feeds] AirBaseDB loaded from LOCAL fallback (${gj.features.length} bases).`);
-          return { ...gj, _source: 'LOCAL_FALLBACK' };
-        }
+        if (Array.isArray(gj?.features) && gj.features.length) return { ...gj, _source: 'LOCAL_FALLBACK' };
       }
     } catch {}
 
@@ -185,10 +187,8 @@ export function loadTacticalAirbases() {
   }, 300000);
 }
 
-// Curated Army & Ground Commands (ArmyBaseDB)
 export function loadArmyBases() {
   return fetchCached('army-bases', async () => {
-    // Priority 1: Live Google Sheet CSV
     try {
       const res = await fetchWithTimeout(CURATED_SHEET_URLS.armyBases, { cache: 'no-store' }, 6000);
       if (res.ok) {
@@ -216,24 +216,17 @@ export function loadArmyBases() {
             });
           }
           if (features.length > 0) {
-            console.info(`[Yuddhniti Feeds] ArmyBaseDB loaded LIVE from Google Sheet (${features.length} commands).`);
             return { type: 'FeatureCollection', _source: 'LIVE_SHEET', features };
           }
         }
       }
-    } catch (err) {
-      console.warn('[Yuddhniti Feeds] Live ArmyBaseDB CSV unreachable — switching to local fallback.', err?.message || err);
-    }
+    } catch {}
 
-    // Priority 2: Automatic Local Offline GeoJSON Fallback
     try {
       const local = await fetch('./data/army-bases.geojson');
       if (local.ok) {
         const gj = await local.json();
-        if (Array.isArray(gj?.features) && gj.features.length) {
-          console.info(`[Yuddhniti Feeds] ArmyBaseDB loaded from LOCAL fallback (${gj.features.length} commands).`);
-          return { ...gj, _source: 'LOCAL_FALLBACK' };
-        }
+        if (Array.isArray(gj?.features) && gj.features.length) return { ...gj, _source: 'LOCAL_FALLBACK' };
       }
     } catch {}
 
@@ -242,8 +235,52 @@ export function loadArmyBases() {
 }
 
 // =========================================================================
-// 2. LOCAL STATIC GEOSPATIAL & VULNERABILITY DATASETS (./data/)
+// 2. LOCAL STATIC DATASETS (./data/) — PORTS, SANCTIONS, INFRA, KEV
 // =========================================================================
+export function loadStrategicPorts() {
+  return fetchCached('strategic-ports', async () => {
+    try {
+      const res = await fetch('./data/ports.geojson');
+      if (res.ok) return await res.json();
+    } catch {}
+    return { type: 'FeatureCollection', features: [] };
+  }, 3600000);
+}
+
+export function loadSanctionsIndex() {
+  return fetchCached('opensanctions-local', async () => {
+    try {
+      const res = await fetch('./data/sanctions.json');
+      if (!res.ok) return { list: [], byExact: new Map() };
+      const list = await res.json();
+      const byExact = new Map();
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (item?.n && item.n.length >= 4) {
+            byExact.set(item.n.toLowerCase(), item);
+          }
+        }
+      }
+      return { list: Array.isArray(list) ? list : [], byExact };
+    } catch {
+      return { list: [], byExact: new Map() };
+    }
+  }, 3600000);
+}
+
+export async function searchSanctionsLocal(query, limit = 30) {
+  const q = String(query || '').trim().toLowerCase();
+  if (q.length < 2) return [];
+  const { list } = await loadSanctionsIndex();
+  const hits = [];
+  for (const item of list) {
+    if (item.n.toLowerCase().includes(q)) {
+      hits.push(item);
+      if (hits.length >= limit) break;
+    }
+  }
+  return hits;
+}
 
 export function loadPowerPlants() {
   return fetchCached('power-plants', async () => {
@@ -314,8 +351,180 @@ export function loadCisaKev({ preferLive = false } = {}) {
 }
 
 // =========================================================================
-// 3. FREE NO-KEY LIVE OSINT APIS
+// 3. WORKER v5.0 AI, VECTORIZE, RADAR & NETLAS ENDPOINTS
 // =========================================================================
+export function fetchPdbBriefing({ forceRefresh = false } = {}) {
+  const key = forceRefresh ? `pdb-${Date.now()}` : 'pdb-latest';
+  return fetchCached(key, async () => {
+    const url = `${getWorkerBase()}briefing${forceRefresh ? '?refresh=1' : ''}`;
+    const res = await fetchWithTimeout(url, { cache: 'no-store' }, 25000);
+    if (!res.ok) throw new Error(`Briefing HTTP ${res.status}`);
+    return await res.json();
+  }, 300000);
+}
+
+export async function askYuddhnitiCopilot(question) {
+  const res = await fetchWithTimeout(`${getWorkerBase()}ai-ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: String(question || '').trim() })
+  }, 26000);
+  if (!res.ok) throw new Error(`Copilot HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function analyzeImageVision({ imageUrl = '', base64 = '', mimeType = 'image/jpeg', context = '' }) {
+  const res = await fetchWithTimeout(`${getWorkerBase()}ai-vision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageUrl, base64, mimeType, context })
+  }, 28000);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.details || err.error || `Vision HTTP ${res.status}`);
+  }
+  return await res.json();
+}
+
+export function fetchGraphRelations(limit = 350) {
+  return fetchCached(`graph-relations-${limit}`, async () => {
+    try {
+      const res = await fetchWithTimeout(`${getWorkerBase()}relations?limit=${limit}`, { cache: 'no-store' }, 8000);
+      if (res.ok) {
+        const arr = await res.json();
+        return Array.isArray(arr) ? arr : [];
+      }
+    } catch {}
+    return [];
+  }, 180000);
+}
+
+export async function fetchSimilarIntel(id) {
+  const res = await fetchWithTimeout(`${getWorkerBase()}similar?id=${encodeURIComponent(id)}`, { cache: 'no-store' }, 8000);
+  if (!res.ok) return { matches: [] };
+  return await res.json();
+}
+
+export async function queryCloudflareRadar(type = 'outages', cc = '') {
+  const url = `${getWorkerBase()}radar?type=${encodeURIComponent(type)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}`;
+  const res = await fetchWithTimeout(url, { cache: 'no-store' }, 9000);
+  if (!res.ok) throw new Error(`Radar HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function queryNetlasWorker(query, index = 'responses') {
+  const url = `${getWorkerBase()}netlas?q=${encodeURIComponent(query)}&index=${encodeURIComponent(index)}`;
+  const res = await fetchWithTimeout(url, { cache: 'no-store' }, 10000);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Netlas HTTP ${res.status}`);
+  }
+  return await res.json();
+}
+
+// =========================================================================
+// 4. FREE LIVE MULTI-DOMAIN OSINT SENSORS & TELEMETRY
+// =========================================================================
+
+// NASA GIBS Near-Real-Time Satellite Tiles (No API key, CORS-enabled)
+// Modes: 'viirs-true' | 'modis-true' | 'viirs-night'
+export function getNasaGibsTileUrl(mode = 'viirs-true', isoDate = '') {
+  const dateStr = isoDate || new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  if (mode === 'viirs-night') {
+    return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_DayNightBand_At_Sensor_Radiance/default/${dateStr}/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png`;
+  }
+  if (mode === 'modis-true') {
+    return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${dateStr}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`;
+  }
+  return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/${dateStr}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`;
+}
+
+// adsb.lol Unfiltered Live Military / Recon Aircraft (via Worker /proxy)
+export async function fetchAdsbLolMilitary() {
+  const url = viaWorkerProxy('https://api.adsb.lol/v2/mil');
+  const res = await fetchWithTimeout(url, { cache: 'no-store' }, 9500);
+  if (!res.ok) throw new Error(`adsb.lol HTTP ${res.status}`);
+  const data = await res.json();
+  const ac = Array.isArray(data?.ac) ? data.ac : [];
+  return {
+    type: 'FeatureCollection',
+    features: ac
+      .filter((a) => Number.isFinite(a.lat) && Number.isFinite(a.lon))
+      .slice(0, 800)
+      .map((a) => ({
+        type: 'Feature',
+        properties: {
+          hex: a.hex || '',
+          callsign: (a.flight || a.r || a.hex || 'MIL').trim(),
+          type: a.t || 'MIL',
+          desc: a.desc || a.ownOp || 'Military / Government Aircraft',
+          altFt: a.alt_baro === 'ground' ? 0 : (Number(a.alt_baro) || 0),
+          speedKts: Math.round(Number(a.gs) || 0),
+          heading: Math.round(Number(a.track) || 0),
+          squawk: a.squawk || ''
+        },
+        geometry: { type: 'Point', coordinates: [a.lon, a.lat] }
+      }))
+  };
+}
+
+// Shodan InternetDB (Free, no key — Instant IP Open Ports, CPEs & CVEs)
+export async function queryShodanInternetDB(ip) {
+  const clean = String(ip || '').trim();
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(clean)) {
+    throw new Error('Enter a valid IPv4 address for Shodan InternetDB.');
+  }
+  const url = viaWorkerProxy(`https://internetdb.shodan.io/${encodeURIComponent(clean)}`);
+  const res = await fetchWithTimeout(url, { cache: 'no-store' }, 8000);
+  if (res.status === 404) return { ip: clean, ports: [], cpes: [], hostnames: [], tags: [], vulns: [], notFound: true };
+  if (!res.ok) throw new Error(`InternetDB HTTP ${res.status}`);
+  return await res.json();
+}
+
+// NOAA SWPC Live Space Weather (Geomagnetic Kp Index & Radio/GPS Storm Scales)
+export function fetchNoaaSpaceWeather() {
+  return fetchCached('noaa-swpc', async () => {
+    try {
+      const [scalesRes, kpRes] = await Promise.all([
+        fetchWithTimeout(viaWorkerProxy('https://services.swpc.noaa.gov/products/noaa-scales.json'), {}, 7000),
+        fetchWithTimeout(viaWorkerProxy('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json'), {}, 7000)
+      ]);
+      const scales = scalesRes.ok ? await scalesRes.json() : null;
+      const kpRows = kpRes.ok ? await kpRes.json() : [];
+      const current = scales?.['0'] || {};
+      const latestKp = Array.isArray(kpRows) && kpRows.length > 1 ? kpRows[kpRows.length - 1] : null;
+      return {
+        updatedAt: current.DateStamp ? `${current.DateStamp} ${current.TimeStamp || ''} UTC` : new Date().toUTCString(),
+        radioBlackout: { scale: Number(current?.R?.Scale || 0), text: current?.R?.Text || 'none' },
+        solarRadiation: { scale: Number(current?.S?.Scale || 0), text: current?.S?.Text || 'none' },
+        geomagnetic: { scale: Number(current?.G?.Scale || 0), text: current?.G?.Text || 'none' },
+        kpIndex: latestKp ? Number(latestKp[1]) : null
+      };
+    } catch {
+      return null;
+    }
+  }, 600000);
+}
+
+// crt.sh Certificate Transparency Subdomain Discovery (via Worker /proxy)
+export async function queryCrtSh(domain) {
+  const clean = String(domain || '').trim().replace(/^https?:\/\//i, '').split('/')[0];
+  if (!clean || !clean.includes('.')) throw new Error('Enter a valid domain name.');
+  const url = viaWorkerProxy(`https://crt.sh/?q=%25.${encodeURIComponent(clean)}&output=json`);
+  const res = await fetchWithTimeout(url, { cache: 'no-store' }, 11000);
+  if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}`);
+  const rows = await res.json();
+  const subs = new Set();
+  if (Array.isArray(rows)) {
+    for (const r of rows) {
+      String(r.name_value || '').split('\n').forEach((n) => {
+        const s = n.trim().toLowerCase().replace(/^\*\./, '');
+        if (s.endsWith(clean.toLowerCase())) subs.add(s);
+      });
+    }
+  }
+  return { domain: clean, count: subs.size, subdomains: Array.from(subs).sort().slice(0, 150) };
+}
 
 export function fetchUsgsSeismic() {
   return fetchCached('usgs-24h', async () => {
@@ -360,7 +569,6 @@ export function getFirmsWmsUrl() {
   return `https://firms.modaps.eosdis.nasa.gov/mapserver/wms/fires/${key}/?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=fires_viirs_snpp_24,fires_modis_24&STYLES=&FORMAT=image/png&TRANSPARENT=true&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}`;
 }
 
-// --- Internet Outage Detection: IODA v2 (/events & /summary) + RIPEstat BGP Fallback ---
 async function fetchRipeStatCountryBgp(cc) {
   try {
     const startIso = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 19);
@@ -496,9 +704,9 @@ export async function queryGdeltDoc(query, maxRecords = 20) {
 export function fetchCelesTrakGroup(group = 'stations') {
   const safeGroup = encodeURIComponent(group);
   return fetchCached(`celestrak-${safeGroup}`, async () => {
-    const url = `https://celestrak.org/NORAD/elements/gp.php?GROUP=${safeGroup}&FORMAT=json`;
+    const url = viaWorkerProxy(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${safeGroup}&FORMAT=json`);
     try {
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 8000);
       if (res.ok) return await res.json();
     } catch {}
     return [];
@@ -507,8 +715,8 @@ export function fetchCelesTrakGroup(group = 'stations') {
 
 export async function fetchOpenSkyFlights({ lamin, lomin, lamax, lomax }) {
   const q = `lamin=${lamin.toFixed(2)}&lomin=${lomin.toFixed(2)}&lamax=${lamax.toFixed(2)}&lomax=${lomax.toFixed(2)}`;
-  const url = maybeProxy(`https://opensky-network.org/api/states/all?${q}`);
-  const res = await fetch(url);
+  const url = viaWorkerProxy(`https://opensky-network.org/api/states/all?${q}`);
+  const res = await fetchWithTimeout(url, {}, 9000);
   if (!res.ok) throw new Error(`OpenSky HTTP ${res.status}`);
   const data = await res.json();
   const states = Array.isArray(data?.states) ? data.states : [];
@@ -560,9 +768,6 @@ export async function queryRDAP(target) {
   return await res.json();
 }
 
-// =========================================================================
-// 4. OPTIONAL FREE-REGISTRATION APIS (ReliefWeb v2, abuse.ch ThreatFox)
-// =========================================================================
 export async function queryReliefWeb(query, limit = 15) {
   const appname = (getSettings().reliefWebAppName || '').trim();
   if (!appname) throw new Error('Set your free ReliefWeb appname in System Settings first.');
@@ -576,7 +781,7 @@ export async function queryReliefWeb(query, limit = 15) {
 export async function queryAbuseChIOC(ioc) {
   const authKey = (getSettings().abuseChAuthKey || '').trim();
   if (!authKey) throw new Error('Set your free abuse.ch Auth-Key in System Settings first.');
-  const url = maybeProxy('https://threatfox-api.abuse.ch/api/v1/');
+  const url = viaWorkerProxy('https://threatfox-api.abuse.ch/api/v1/');
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Auth-Key': authKey },

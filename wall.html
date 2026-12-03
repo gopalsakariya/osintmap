@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#070A0F" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Situation Room Wall — Yuddhniti Enterprise OSINT</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070A0F'/%3E%3Cpath d='M32 8L54 21V43L32 56L10 43V21L32 8Z' fill='none' stroke='%236366F1' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23EF4444'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./vendor/maplibre-gl.css" />
+  <link rel="stylesheet" href="./css/enterprise.css" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    }
+    .wall-shell {
+      display: grid;
+      grid-template-rows: 54px 1fr 40px;
+      width: 100vw; height: 100vh;
+      overflow: hidden;
+    }
+
+    /* TOP COMMAND BAR */
+    .wall-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 0 16px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-strong);
+      z-index: 30;
+    }
+    .wall-brand {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .wall-clocks {
+      display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; overflow-x: auto;
+      font-family: var(--font-mono); font-size: 11px;
+    }
+    .w-clk {
+      display: flex; flex-direction: column; align-items: center; line-height: 1.15;
+    }
+    .w-clk span { font-size: 9px; color: var(--text-muted); letter-spacing: 0.8px; }
+    .w-clk strong { font-size: 12px; color: var(--text-primary); }
+    .wall-actions {
+      display: flex; align-items: center; gap: 7px; flex-shrink: 0;
+    }
+
+    /* MAIN STAGE: 3D GLOBE + RIGHT TELEMETRY RAIL */
+    .wall-main {
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .wall-globe-wrap {
+      position: relative; width: 100%; height: 100%; min-width: 0;
+      background: #04070B;
+    }
+    #wall-map { width: 100%; height: 100%; }
+
+    .wall-hud-tl {
+      position: absolute; top: 14px; left: 14px; z-index: 20;
+      display: flex; gap: 8px; flex-wrap: wrap;
+    }
+    .wall-kpi {
+      padding: 8px 12px; border-radius: var(--radius-md);
+      background: var(--bg-glass); backdrop-filter: blur(14px);
+      border: 1px solid var(--border-strong);
+      min-width: 108px;
+    }
+    .wall-kpi-lbl { font-family: var(--font-mono); font-size: 9px; color: var(--text-muted); letter-spacing: 0.8px; }
+    .wall-kpi-val { font-family: var(--font-mono); font-size: 20px; font-weight: 800; margin-top: 2px; }
+
+    .wall-focus-card {
+      position: absolute; bottom: 16px; left: 16px; right: 16px; max-width: 560px; z-index: 20;
+      padding: 13px 15px; border-radius: var(--radius-md);
+      background: var(--bg-glass); backdrop-filter: blur(16px);
+      border: 1px solid var(--border-strong);
+      border-left: 4px solid var(--sev-critical);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+    }
+
+    /* RIGHT PRIORITY RAIL */
+    .wall-rail {
+      background: var(--bg-surface);
+      border-left: 1px solid var(--border-strong);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .wall-rail-head {
+      padding: 10px 14px; border-bottom: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .wall-pdb-mini {
+      padding: 10px 14px; border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      font-size: 11.8px; line-height: 1.48;
+    }
+    .wall-feed {
+      flex: 1; overflow-y: auto; padding: 10px;
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .wall-item {
+      padding: 9px 11px; border-radius: var(--radius-sm);
+      background: var(--bg-card); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand); cursor: pointer;
+    }
+    .wall-item:hover { background: var(--bg-hover); }
+    .wall-item.active {
+      border-color: var(--cyan);
+      background: rgba(6, 182, 212, 0.14);
+    }
+    .wall-item.crit { border-left-color: var(--sev-critical); }
+    .wall-item.high { border-left-color: var(--sev-high); }
+
+    /* BOTTOM BREAKING TICKER */
+    .wall-ticker {
+      display: flex; align-items: center;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-strong);
+      overflow: hidden;
+    }
+    .ticker-badge {
+      padding: 0 14px; height: 100%;
+      display: flex; align-items: center; gap: 7px;
+      background: var(--sev-critical); color: #FFF;
+      font-family: var(--font-mono); font-size: 10.5px; font-weight: 800; letter-spacing: 0.9px;
+      flex-shrink: 0;
+    }
+    .ticker-track-wrap {
+      flex: 1; overflow: hidden; white-space: nowrap; position: relative;
+    }
+    .ticker-track {
+      display: inline-block; padding-left: 100%;
+      font-family: var(--font-mono); font-size: 11.5px; color: var(--text-primary);
+      animation: wall-marquee 58s linear infinite;
+    }
+    .ticker-track:hover { animation-play-state: paused; }
+    @keyframes wall-marquee {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-100%); }
+    }
+
+    @media (max-width: 960px) {
+      .wall-main { grid-template-columns: 1fr; grid-template-rows: 1fr 240px; }
+      .wall-clocks { display: none; }
+      .wall-rail { border-left: none; border-top: 1px solid var(--border-strong); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wall-shell">
+    <!-- TOP BAR -->
+    <header class="wall-top">
+      <div class="wall-brand">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2L28 9V23L16 30L4 23V9L16 2Z" stroke="var(--brand)" stroke-width="2.4"/>
+          <circle cx="16" cy="16" r="5" stroke="var(--cyan)" stroke-width="1.8"/>
+          <circle cx="16" cy="16" r="2.2" fill="#EF4444"/>
+        </svg>
+        <div>
+          <div class="mono" style="font-weight:800;font-size:13px;letter-spacing:1.1px;">YUDDHNITI · SITUATION ROOM</div>
+          <div id="wall-swpc" class="mono muted" style="font-size:9.5px;">NOAA SWPC: Loading...</div>
+        </div>
+      </div>
+
+      <div class="wall-clocks">
+        <div class="w-clk"><span>UTC</span><strong id="clk-utc">--:--:--</strong></div>
+        <div class="w-clk"><span>NEW DELHI (IST)</span><strong id="clk-ist" style="color:var(--cyan);">--:--:--</strong></div>
+        <div class="w-clk"><span>WASHINGTON</span><strong id="clk-dc">--:--:--</strong></div>
+        <div class="w-clk"><span>KYIV</span><strong id="clk-kyiv">--:--:--</strong></div>
+        <div class="w-clk"><span>TEHRAN</span><strong id="clk-teh">--:--:--</strong></div>
+        <div class="w-clk"><span>BEIJING</span><strong id="clk-bj">--:--:--</strong></div>
+      </div>
+
+      <div class="wall-actions">
+        <button id="btn-wall-tour" class="btn btn-sm btn-primary">Pause Tour</button>
+        <button id="btn-wall-sync" class="btn btn-sm">Sync</button>
+        <button id="btn-wall-fs" class="btn btn-sm">Fullscreen</button>
+        <a class="btn btn-sm" href="./index.html">Exit Wall</a>
+      </div>
+    </header>
+
+    <!-- MAIN 3D GLOBE + PRIORITY RAIL -->
+    <main class="wall-main">
+      <div class="wall-globe-wrap">
+        <div id="wall-map"></div>
+
+        <div class="wall-hud-tl">
+          <div class="wall-kpi">
+            <div class="wall-kpi-lbl">THREAT INDEX</div>
+            <div id="w-kpi-idx" class="wall-kpi-val">--</div>
+          </div>
+          <div class="wall-kpi">
+            <div class="wall-kpi-lbl">CRITICAL (75+)</div>
+            <div id="w-kpi-crit" class="wall-kpi-val" style="color:var(--sev-critical);">0</div>
+          </div>
+          <div class="wall-kpi">
+            <div class="wall-kpi-lbl">VERIFIED INTEL</div>
+            <div id="w-kpi-corr" class="wall-kpi-val" style="color:var(--sev-low);">0</div>
+          </div>
+          <div class="wall-kpi">
+            <div class="wall-kpi-lbl">SANCTIONED HITS</div>
+            <div id="w-kpi-sanc" class="wall-kpi-val" style="color:var(--sev-high);">0</div>
+          </div>
+        </div>
+
+        <div id="wall-focus-card" class="wall-focus-card hidden"></div>
+      </div>
+
+      <aside class="wall-rail">
+        <div class="wall-rail-head">
+          <span class="mono" style="font-size:11px;font-weight:800;letter-spacing:0.8px;">PRIORITY FLASHPOINTS</span>
+          <span id="wall-sync-badge" class="tag tag-low">LIVE</span>
+        </div>
+        <div id="wall-pdb-mini" class="wall-pdb-mini">
+          <span class="mono muted" style="font-size:10px;">6H PDB BLUF:</span> Loading situation summary...
+        </div>
+        <div id="wall-feed" class="wall-feed">
+          <div class="empty-box">Hydrating AI intelligence stream...</div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- BREAKING TICKER -->
+    <footer class="wall-ticker">
+      <div class="ticker-badge">LIVE WIRE</div>
+      <div class="ticker-track-wrap">
+        <div id="wall-ticker-track" class="ticker-track">Yuddhniti Enterprise OSINT Situation Room — Syncing AI-verified global intelligence...</div>
+      </div>
+    </footer>
+  </div>
+
+  <script src="./vendor/maplibre-gl.js"></script>
+  <script src="./vendor/purify.min.js"></script>
+  <script type="module" src="./js/pages/wallPage.js"></script>
+</body>
+</html>

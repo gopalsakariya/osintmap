@@ -13,41 +13,25 @@
   <link rel="stylesheet" href="./css/enterprise.css" />
   <style>
     .geo-shell {
-      display: flex;
-      width: 100%;
-      height: 100%;
-      min-height: 0;
-      position: relative;
-      overflow: hidden;
+      display: flex; width: 100%; height: 100%; min-height: 0;
+      position: relative; overflow: hidden;
     }
 
     .geo-feed {
-      width: 345px;
-      flex: 0 0 345px;
-      background: var(--bg-surface);
-      border-right: 1px solid var(--border-subtle);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      z-index: 200;
+      width: 345px; flex: 0 0 345px;
+      background: var(--bg-surface); border-right: 1px solid var(--border-subtle);
+      display: flex; flex-direction: column; min-height: 0; z-index: 200;
       transition: margin-left 0.2s ease;
     }
     .geo-feed.collapsed { margin-left: -345px; }
 
     .geo-feed-head {
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+      padding: 10px 12px; border-bottom: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
     .geo-feed-controls {
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+      padding: 10px 12px; border-bottom: 1px solid var(--border-subtle);
+      display: flex; flex-direction: column; gap: 8px;
     }
     .chip-strip { display: flex; flex-wrap: wrap; gap: 5px; }
     .geo-chip {
@@ -63,15 +47,17 @@
       display: flex; flex-direction: column; gap: 6px;
     }
     .geo-item {
-      padding: 9px 10px;
-      border-radius: var(--radius-md);
-      background: var(--bg-card);
-      border: 1px solid var(--border-subtle);
-      border-left: 3px solid var(--brand);
-      cursor: pointer;
+      padding: 9px 10px; border-radius: var(--radius-md);
+      background: var(--bg-card); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand); cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
     }
     .geo-item:hover { background: var(--bg-hover); }
-    .geo-item.selected { border-color: var(--brand); background: var(--brand-dim); }
+    .geo-item.selected {
+      border-color: var(--cyan);
+      background: rgba(6, 182, 212, 0.14);
+      box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.45);
+    }
     .geo-item.crit { border-left-color: var(--sev-critical); }
     .geo-item.med { border-left-color: var(--sev-medium); }
     .geo-item.low { border-left-color: var(--sev-low); }
@@ -131,7 +117,7 @@
     .tool-btn.active { background: var(--brand-dim); color: #A5B4FC; }
 
     .layers-popover {
-      position: absolute; top: 40px; right: 0; width: 304px; max-height: 75vh; overflow-y: auto;
+      position: absolute; top: 40px; right: 0; width: 320px; max-height: 78vh; overflow-y: auto;
       background: var(--bg-surface); border: 1px solid var(--border-strong);
       border-radius: var(--radius-md); padding: 12px;
       box-shadow: var(--shadow-lg); z-index: 220;
@@ -157,7 +143,7 @@
       font-size: 9.5px; color: var(--text-muted); line-height: 1.35;
     }
     .layer-sub-row {
-      padding: 4px 6px 6px 26px; display: flex; gap: 6px; align-items: center;
+      padding: 4px 6px 6px 26px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
     }
 
     .geo-coords {
@@ -165,11 +151,13 @@
       padding: 5px 10px; border-radius: var(--radius-sm);
       background: var(--bg-glass); border: 1px solid var(--border-subtle);
       font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary);
-      pointer-events: none;
+      cursor: pointer;
     }
+    .geo-coords:hover { border-color: var(--brand); color: var(--text-primary); }
+
     .geo-timeline {
       position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-      z-index: 160; width: min(440px, calc(100% - 260px)); min-width: 240px;
+      z-index: 160; width: min(440px, calc(100% - 310px)); min-width: 240px;
       height: 36px; padding: 0 12px; border-radius: 999px;
       background: var(--bg-glass); backdrop-filter: blur(10px);
       border: 1px solid var(--border-strong);
@@ -179,27 +167,27 @@
 
     .geo-dossier {
       position: absolute; top: 0; right: 0; bottom: 0;
-      width: 440px; max-width: 100%;
-      background: var(--bg-surface);
-      border-left: 1px solid var(--border-strong);
-      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65);
-      z-index: 250;
+      width: 465px; max-width: 100%;
+      background: var(--bg-surface); border-left: 1px solid var(--border-strong);
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65); z-index: 250;
       display: flex; flex-direction: column;
     }
     .dossier-top {
       padding: 12px 15px; border-bottom: 1px solid var(--border-subtle);
-      background: var(--bg-elevated);
-      display: flex; align-items: center; justify-content: space-between;
+      background: var(--bg-elevated); display: flex; align-items: center; justify-content: space-between;
+      flex-shrink: 0;
     }
     .dossier-body {
       flex: 1; overflow-y: auto; padding: 16px;
       display: flex; flex-direction: column; gap: 12px;
     }
+    .dossier-body > * {
+      flex-shrink: 0;
+    }
     .dossier-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
     .d-metric {
       padding: 9px 8px; border-radius: var(--radius-sm);
-      background: var(--bg-app); border: 1px solid var(--border-subtle);
-      text-align: center;
+      background: var(--bg-app); border: 1px solid var(--border-subtle); text-align: center;
     }
     .d-callout {
       padding: 9px 11px; border-radius: var(--radius-sm);
@@ -208,38 +196,74 @@
     }
     .d-callout.red { background: var(--sev-critical-dim); border-left-color: var(--sev-critical); }
     .d-callout.amber { background: var(--sev-medium-dim); border-left-color: var(--sev-medium); }
-    .d-media { border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-subtle); background: #000; }
-    .d-media img, .d-media video { display: block; width: 100%; max-height: 240px; object-fit: contain; }
-    .d-exif {
-      padding: 10px; border-radius: var(--radius-sm); background: var(--bg-app);
-      border: 1px solid var(--border-subtle); border-left: 3px solid var(--cyan);
-      font-family: var(--font-mono); font-size: 10.5px; white-space: pre-wrap; max-height: 190px; overflow: auto;
+    .d-media {
+      flex-shrink: 0;
+      border-radius: var(--radius-md); overflow: hidden;
+      border: 1px solid var(--border-subtle); background: #000;
+    }
+    .d-media img, .d-media video {
+      display: block; width: 100%; height: auto; max-height: 280px; object-fit: contain;
     }
 
-    /* Curated Military Base Tactical Popup Styling */
+    /* Persistent AI Output Box inside Dossier */
+    .d-extra-wrap {
+      flex-shrink: 0;
+      border-radius: var(--radius-sm); background: var(--bg-app);
+      border: 1px solid var(--border-strong); border-left: 3px solid var(--cyan);
+      overflow: hidden;
+    }
+    .d-extra-head {
+      padding: 7px 10px; background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .d-extra-tabs {
+      padding: 6px 10px; border-bottom: 1px solid var(--border-subtle);
+      display: flex; gap: 5px; flex-wrap: wrap; background: rgba(99, 102, 241, 0.05);
+    }
+    .d-exif {
+      padding: 11px 12px;
+      font-family: var(--font-mono); font-size: 11px; line-height: 1.55;
+      white-space: pre-wrap; word-break: break-word; overflow-x: auto;
+    }
+
+    /* Multi-News Point Popup List + Active Highlight */
+    .point-pop-list {
+      max-height: 265px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 7px; padding-right: 2px;
+    }
+    .point-pop-item {
+      padding: 7px 9px; border-radius: 6px;
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--brand); cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .point-pop-item:hover { background: var(--bg-hover); }
+    .point-pop-item.active-highlight {
+      border-color: var(--cyan);
+      border-left: 3px solid var(--cyan);
+      background: rgba(6, 182, 212, 0.18);
+      box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.45);
+    }
+
     .tac-pop-card {
-      padding: 8px 9px;
-      border-radius: 6px;
-      background: var(--bg-app);
-      border: 1px solid var(--border-subtle);
-      margin-bottom: 7px;
-      font-size: 11.5px;
-      line-height: 1.45;
+      padding: 8px 9px; border-radius: 6px;
+      background: var(--bg-app); border: 1px solid var(--border-subtle);
+      margin-bottom: 7px; font-size: 11.5px; line-height: 1.45;
     }
     .tac-pop-card:last-child { margin-bottom: 0; }
     .tac-pop-name { font-weight: 800; font-size: 12.5px; color: var(--text-primary); margin-bottom: 4px; }
     .tac-pop-grid { display: grid; grid-template-columns: 78px 1fr; gap: 2px 6px; font-family: var(--font-mono); font-size: 10.5px; }
     .tac-pop-k { color: var(--text-muted); }
     .tac-pop-notes {
-      margin-top: 6px; padding-top: 6px;
-      border-top: 1px dashed var(--border-subtle);
+      margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border-subtle);
       color: var(--text-secondary); font-size: 11.5px; font-style: italic;
     }
 
     .maplibregl-popup-content {
       background: var(--bg-surface) !important; color: var(--text-primary) !important;
       border: 1px solid var(--border-strong) !important; border-radius: 8px !important;
-      padding: 10px 12px !important; max-width: 340px !important;
+      padding: 10px 12px !important; max-width: 360px !important;
     }
     .maplibregl-popup-tip { border-top-color: var(--bg-surface) !important; }
     .maplibregl-popup-close-button { color: var(--text-secondary) !important; }
@@ -275,8 +299,8 @@
             <button class="geo-chip active" data-q="all">All</button>
             <button class="geo-chip" data-q="critical">Critical 75+</button>
             <button class="geo-chip" data-q="verified">Verified</button>
-            <button class="geo-chip" data-q="strategic">Infra/Corridor</button>
-            <button class="geo-chip" data-q="compound">Compound Alerts</button>
+            <button class="geo-chip" data-q="strategic">Infra/Ports</button>
+            <button class="geo-chip" data-q="sanctioned">Sanctioned</button>
           </div>
           <select id="geo-cat-select" class="select" style="height:29px;font-size:11.5px;">
             <option value="all">All Intelligence Categories</option>
@@ -284,7 +308,7 @@
         </div>
 
         <div id="geo-feed-list" class="geo-feed-list">
-          <div class="empty-box">Loading Cloudflare geolocated intel...</div>
+          <div class="empty-box">Loading AI-verified geolocated intel...</div>
         </div>
       </aside>
 
@@ -302,6 +326,10 @@
           <div id="geo-ms-banner" class="geo-banner geo-banner-blue hidden">
             <span id="geo-ms-text">MEASURE MODE</span>
             <button id="btn-ms-clear" class="btn btn-sm" style="height:22px;">Clear</button>
+          </div>
+          <div id="geo-ring-banner" class="geo-banner geo-banner-amber hidden">
+            <span id="geo-ring-text">TACTICAL RANGE RINGS ACTIVE</span>
+            <button id="btn-ring-clear" class="btn btn-sm" style="height:22px;">Clear</button>
           </div>
         </div>
 
@@ -326,7 +354,7 @@
             <button id="btn-geo-layers" class="tool-btn" title="Multi-Domain Overlay Layers">LAYERS</button>
             <button id="btn-geo-measure" class="tool-btn" title="Measure Geodesic Distance">DIST</button>
             <button id="btn-geo-geofence" class="tool-btn" title="Draw Geofence Polygon">FENCE</button>
-            <button id="btn-geo-clear" class="tool-btn" title="Clear Drawings">CLR</button>
+            <button id="btn-geo-clear" class="tool-btn" title="Clear Drawings & Range Rings">CLR</button>
           </div>
 
           <div class="tool-group">
@@ -338,32 +366,54 @@
           <!-- MULTI-DOMAIN OVERLAYS POPOVER -->
           <div id="geo-layers-pop" class="layers-popover hidden">
             <div class="pop-head">CORE INTELLIGENCE</div>
-            <label class="layer-row"><input type="checkbox" id="lyr-nodes" checked /><span>Clustered Intel Nodes</span></label>
+            <label class="layer-row"><input type="checkbox" id="lyr-nodes" checked /><span>Clustered AI Intel Nodes</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-heat" /><span>Threat Density Heatmap</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-theaters" /><span>Active Theaters (15km / 12h)</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-choropleth" /><span>Country Threat Choropleth</span></label>
 
-            <div class="pop-head">CURATED MILITARY BASES (LOCAL DB)</div>
+            <div class="pop-head">CURATED MILITARY BASES (LIVE SHEET + LOCAL)</div>
             <label class="layer-row">
               <input type="checkbox" id="lyr-tac-airbases" />
               <span>Tactical Airbases (AirBaseDB)</span>
-              <span class="layer-swatch" style="background:#F43F5E;" title="Crimson: Military / Purple: Civil"></span>
+              <span class="layer-swatch" style="background:#F43F5E;"></span>
             </label>
-            <div class="layer-legend-note">Crimson Jet = Military · Violet Jet = Civil</div>
+            <div class="layer-legend-note">Crimson Jet = Military · Violet Jet = Civil · Click for Range Rings</div>
 
             <label class="layer-row">
               <input type="checkbox" id="lyr-army-bases" />
               <span>Army &amp; Ground Commands (ArmyBaseDB)</span>
-              <span class="layer-swatch" style="background:#10B981;" title="Emerald: National / Amber Ring: Foreign Detachment"></span>
+              <span class="layer-swatch" style="background:#10B981;"></span>
             </label>
             <div class="layer-legend-note">Emerald Shield = National · Amber Ring = Foreign Force</div>
 
-            <div class="pop-head">GLOBAL INFRASTRUCTURE (LOCAL)</div>
+            <div class="pop-head">GLOBAL INFRASTRUCTURE (LOCAL DB)</div>
+            <label class="layer-row">
+              <input type="checkbox" id="lyr-ports" />
+              <span>NGA Strategic Ports (3,800+)</span>
+              <span class="layer-swatch" style="background:#38BDF8;"></span>
+            </label>
             <label class="layer-row"><input type="checkbox" id="lyr-cables" /><span>Submarine Cables &amp; Landings</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-plants" /><span>Nuclear &amp; Major Power Plants</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-airbases" /><span>Global Airfields (OurAirports)</span></label>
 
-            <div class="pop-head">ORBITAL, AIRSPACE &amp; SENSORS (LIVE)</div>
+            <div class="pop-head">NASA GIBS DAILY SATELLITE &amp; BLACKOUTS</div>
+            <label class="layer-row"><input type="checkbox" id="lyr-gibs" /><span>NASA GIBS Daily Satellite Imagery</span></label>
+            <div class="layer-sub-row">
+              <select id="gibs-mode-select" class="select" style="height:24px;font-size:10.5px;flex:1;">
+                <option value="viirs-true">VIIRS True Color (Daily)</option>
+                <option value="viirs-night">VIIRS Nighttime Lights (Blackouts)</option>
+                <option value="modis-true">MODIS Terra True Color</option>
+              </select>
+              <input type="date" id="gibs-date-input" class="input" style="height:24px;font-size:10.5px;padding:0 5px;width:118px;" />
+              <input type="range" id="gibs-opacity" min="15" max="100" value="85" title="NASA GIBS Layer Opacity" style="width:100%;accent-color:var(--cyan);" />
+            </div>
+
+            <div class="pop-head">ORBITAL, MILITARY AIRSPACE &amp; SENSORS (LIVE)</div>
+            <label class="layer-row">
+              <input type="checkbox" id="lyr-mil-flights" />
+              <span>Military / Recon Aircraft (adsb.lol)</span>
+              <span class="layer-swatch" style="background:#F97316;"></span>
+            </label>
             <label class="layer-row"><input type="checkbox" id="lyr-satellites" /><span>Live Orbital Satellites (CelesTrak)</span></label>
             <div class="layer-sub-row">
               <select id="sat-group-select" class="select" style="height:24px;font-size:10.5px;">
@@ -373,7 +423,7 @@
                 <option value="weather">Weather Satellites</option>
               </select>
             </div>
-            <label class="layer-row"><input type="checkbox" id="lyr-flights" /><span>Live Airspace Flights (OpenSky)</span></label>
+            <label class="layer-row"><input type="checkbox" id="lyr-flights" /><span>Commercial Airspace (OpenSky)</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-usgs" /><span>USGS M2.5+ Earthquakes (24h)</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-eonet" /><span>NASA EONET Active Disasters</span></label>
             <label class="layer-row"><input type="checkbox" id="lyr-firms" /><span>NASA FIRMS 24h Thermal</span></label>
@@ -382,7 +432,7 @@
           </div>
         </div>
 
-        <div id="geo-coords" class="geo-coords">LAT 24.0000 | LNG 42.0000 · Z 2.4</div>
+        <div id="geo-coords" class="geo-coords" title="Click to toggle LAT/LNG, MGRS, and DMS format">LAT 24.0000 | LNG 42.0000 · Z 2.4</div>
 
         <div class="geo-timeline">
           <button id="btn-tl-play" class="btn btn-sm btn-primary" style="height:24px;padding:0 9px;border-radius:999px;">Play</button>
@@ -408,6 +458,7 @@
   <script src="./vendor/maplibre-gl.js"></script>
   <script src="./vendor/turf.min.js"></script>
   <script src="./vendor/satellite.min.js"></script>
+  <script src="./vendor/mgrs.min.js"></script>
   <script src="./vendor/purify.min.js"></script>
   <script src="./vendor/exifr.min.js"></script>
   <script type="module" src="./js/pages/mapPage.js"></script>

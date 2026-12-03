@@ -1,6 +1,6 @@
 /* ==========================================================================
-   YUDDHNITI ENTERPRISE — SHARED CORE ENGINE (v3.1)
-   Cloudflare 5-Min Sync · Local NLP + WRI/Cables/KEV · MiniSearch · DarkReader Safe
+   YUDDHNITI ENTERPRISE — SHARED CORE ENGINE (v3.3 — THEME STUDIO INTEGRATED)
+   Cloudflare 5-Min Sync · Worker v5.1 AI · 13 Themes + Live UI Customizer
    ========================================================================== */
 
 import {
@@ -17,8 +17,12 @@ import {
   saveAlerts
 } from './db.js';
 import { analyzeAndEnrichBatch, correlateMultiDomainSignals, decodeHTMLEntities } from './intelAnalyzer.js';
-import { queryLiveGeocoder } from './geocoder.js';
 import { rebuildFuzzySearchIndex, fuzzySearchIntel } from './neuralAI.js';
+import {
+  initThemeEngine,
+  mountThemeQuickPicker,
+  openThemeCustomizerDrawer
+} from './themeEngine.js';
 
 const bus = new EventTarget();
 const SVG_NS = 'xmlns="http://www.w3.org/2000/svg"';
@@ -32,9 +36,8 @@ export const store = {
 };
 
 let countdownInterval = null;
-let liveGeoRunning = false;
 
-export { fuzzySearchIntel };
+export { fuzzySearchIntel, openThemeCustomizerDrawer };
 
 export function onData(eventName, handler) {
   const fn = (e) => handler(e.detail);
@@ -88,49 +91,23 @@ export function formatTimeAgo(ts) {
 }
 
 export function normalizeWorkerUrl() {
-  const raw = (getSettings().workerUrl || '').trim();
+  const raw = (getSettings().workerUrl || 'https://osint-aggregator.sakariyag50.workers.dev/').trim();
   return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
-// --- Background Tier 3 Live Precision Refinement + Multi-Domain Compound Correlation ---
-async function runBackgroundEnrichment(liveQueue) {
+async function runBackgroundEnrichment() {
   const settings = getSettings();
-  let modified = false;
-
-  if (settings.compoundCorrelate !== false) {
-    try {
-      const hits = await correlateMultiDomainSignals(store.intel);
-      if (hits > 0) modified = true;
-    } catch {}
-  }
-
-  if (liveQueue?.length && !liveGeoRunning && settings.liveGeoFallback !== false) {
-    liveGeoRunning = true;
-    for (const job of liveQueue) {
-      try {
-        const resolved = await queryLiveGeocoder(job.query);
-        if (resolved) {
-          const target = store.intel.find((n) => n.id === job.id);
-          if (target) {
-            target.loc = { n: resolved.n, lat: resolved.lat, lng: resolved.lng, cc: resolved.cc || '' };
-            target.geoPrecision = resolved.precision;
-            modified = true;
-          }
-        }
-      } catch {}
-      await new Promise((r) => setTimeout(r, 350));
+  if (settings.compoundCorrelate === false) return;
+  try {
+    const hits = await correlateMultiDomainSignals(store.intel);
+    if (hits > 0) {
+      await replaceSnapshot(store.intel);
+      await rebuildFuzzySearchIndex(store.intel);
+      emit('intel:updated', store.intel);
     }
-    liveGeoRunning = false;
-  }
-
-  if (modified) {
-    await replaceSnapshot(store.intel);
-    await rebuildFuzzySearchIndex(store.intel);
-    emit('intel:updated', store.intel);
-  }
+  } catch {}
 }
 
-// --- Watchlist Alert Rule Evaluator ---
 function evaluateWatchlists(freshItems) {
   const rules = getRules().filter((r) => r.enabled);
   if (!rules.length || !freshItems.length) return;
@@ -188,7 +165,6 @@ function evaluateWatchlists(freshItems) {
   }
 }
 
-// --- 5-Minute Cloudflare Auto-Download, Local Analysis & Purge Engine ---
 export async function syncCloudflareNow({ silent = false } = {}) {
   if (store.isBusy) return;
   store.isBusy = true;
@@ -201,9 +177,7 @@ export async function syncCloudflareNow({ silent = false } = {}) {
     const raw = await res.json();
     if (!Array.isArray(raw)) throw new Error('Expected JSON array from Cloudflare Worker');
 
-    const { enriched, liveQueue } = await analyzeAndEnrichBatch(raw, {
-      runLocalAnalysis: getSettings().localAnalysis !== false
-    });
+    const { enriched } = await analyzeAndEnrichBatch(raw);
 
     const savedAt = await replaceSnapshot(enriched);
     store.intel = enriched;
@@ -217,11 +191,11 @@ export async function syncCloudflareNow({ silent = false } = {}) {
     updateSidebarBadges();
 
     if (!silent) {
-      const exactCities = enriched.filter((n) => n.geoPrecision === 'CITY_EXACT' || n.geoPrecision?.startsWith('API_')).length;
-      toast(`Synced & analyzed ${enriched.length} records (${exactCities} precision city pins)`, 'ok');
+      const sanctioned = enriched.filter((n) => n.sanctionedHits?.length).length;
+      toast(`Synced ${enriched.length} AI-verified records${sanctioned ? ` (${sanctioned} sanctioned entity matches)` : ''}`, 'ok');
     }
 
-    runBackgroundEnrichment(liveQueue);
+    runBackgroundEnrichment();
   } catch (err) {
     console.error('Cloudflare sync failed:', err);
     store.syncStatus = store.intel.length ? 'cached' : 'err';
@@ -273,9 +247,9 @@ function startCountdown() {
 async function hydrateIntel() {
   const intervalMs = Math.max(1, getSettings().refreshMinutes || 5) * 60 * 1000;
   const cached = await readSnapshot();
-  const isV3Enriched = (cached?.items?.[0]?.analysisVersion ?? 0) >= 3;
+  const isV6Enriched = (cached?.items?.[0]?.analysisVersion ?? 0) >= 6;
 
-  if (cached && Array.isArray(cached.items) && cached.items.length > 0 && isV3Enriched) {
+  if (cached && Array.isArray(cached.items) && cached.items.length > 0 && isV6Enriched) {
     store.intel = cached.items;
     store.lastSyncAt = new Date(cached.savedAt);
     await rebuildFuzzySearchIndex(store.intel);
@@ -297,7 +271,6 @@ async function hydrateIntel() {
   startCountdown();
 }
 
-// --- Toast & Export Utilities ---
 export function toast(message, type = 'info') {
   let host = document.getElementById('ent-toasts');
   if (!host) {
@@ -326,7 +299,7 @@ export function downloadFile(filename, content, mime = 'text/plain;charset=utf-8
 
 export function exportIntelCSV(items, prefix = 'Yuddhniti_Intel') {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const headers = ['Timestamp', 'Category', 'Location', 'Precision', 'Lat', 'Lng', 'Headline', 'Source', 'ThreatScore', 'Corroborated', 'Credibility', 'CompoundSignals', 'URL'];
+  const headers = ['Timestamp', 'Category', 'Location', 'Precision', 'Lat', 'Lng', 'Headline', 'Source', 'ThreatScore', 'Corroborated', 'Credibility', 'SanctionedMatches', 'CompoundSignals', 'URL'];
   const rows = items.map((n) => [
     new Date(n.time).toISOString(),
     n.catLabel,
@@ -339,6 +312,7 @@ export function exportIntelCSV(items, prefix = 'Yuddhniti_Intel') {
     n.threat_analysis?.score ?? '',
     n.corroborated ? 'Yes' : 'No',
     n.cred?.score ?? '',
+    (n.sanctionedHits || []).map((s) => s.name).join(' | '),
     (n.compoundSignals || []).join(' | '),
     n.link
   ]);
@@ -367,6 +341,7 @@ export function exportSTIXBundle(items, bundleName = 'Yuddhniti_STIX21') {
       x_yuddhniti_location: n.loc,
       x_yuddhniti_geo_precision: n.geoPrecision || null,
       x_yuddhniti_threat_score: n.threat_analysis?.score ?? null,
+      x_yuddhniti_sanctioned_entities: n.sanctionedHits || [],
       x_yuddhniti_compound_signals: n.compoundSignals || []
     }))
   };
@@ -374,7 +349,6 @@ export function exportSTIXBundle(items, bundleName = 'Yuddhniti_STIX21') {
   toast(`Exported STIX 2.1 bundle (${items.length} reports)`, 'ok');
 }
 
-// --- Pin-to-Case Modal ---
 export function openPinToCaseModal(intelItem) {
   document.getElementById('pin-case-modal')?.remove();
   const cases = getCases();
@@ -435,14 +409,14 @@ export function openPinToCaseModal(intelItem) {
   });
 }
 
-// --- Shared Enterprise Navigation Chrome ---
 const NAV_SECTIONS = [
   {
     label: 'Command',
     items: [
       { id: 'dashboard', href: './index.html', label: 'Executive Briefing', icon: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>' },
       { id: 'map', href: './map.html', label: 'GEOINT Operations', icon: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>' },
-      { id: 'feed', href: './feed.html', label: 'Intel Triage Desk', badgeId: 'nav-badge-feed', icon: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>' }
+      { id: 'feed', href: './feed.html', label: 'Intel Triage Desk', badgeId: 'nav-badge-feed', icon: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>' },
+      { id: 'wall', href: './wall.html', label: 'Situation Room Wall', icon: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>' }
     ]
   },
   {
@@ -464,7 +438,7 @@ const NAV_SECTIONS = [
   {
     label: 'Administration',
     items: [
-      { id: 'settings', href: './settings.html', label: 'System & Local DB', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4"/>' }
+      { id: 'settings', href: './settings.html', label: 'System & Themes', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4"/>' }
     ]
   }
 ];
@@ -486,7 +460,7 @@ export function updateTopbarSyncUI() {
 
   if (store.syncStatus === 'syncing') {
     pill.className = 'sync-pill busy';
-    txt.textContent = 'ANALYZING...';
+    txt.textContent = 'SYNCING AI...';
   } else if (store.syncStatus === 'err') {
     pill.className = 'sync-pill err';
     txt.textContent = 'OFFLINE';
@@ -495,7 +469,7 @@ export function updateTopbarSyncUI() {
     txt.textContent = 'LOCAL CACHE';
   } else {
     pill.className = 'sync-pill ok';
-    txt.textContent = getSettings().autoSync ? `LOCAL · ${formatMMSS(store.secondsLeft)}` : 'LOCAL READY';
+    txt.textContent = getSettings().autoSync ? `AI LIVE · ${formatMMSS(store.secondsLeft)}` : 'AI READY';
   }
 }
 
@@ -522,7 +496,7 @@ function openGlobalPalette() {
     <div class="modal-box">
       <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border-subtle);">
         <svg ${SVG_NS} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="global-cmd-in" style="flex:1;border:none;background:transparent;color:var(--text-primary);font-size:14px;outline:none;" placeholder="Fuzzy search 3,000+ intel records, jump to module, or query D1 Vault..." autocomplete="off" />
+        <input id="global-cmd-in" style="flex:1;border:none;background:transparent;color:var(--text-primary);font-size:14px;outline:none;" placeholder="Fuzzy search AI intel, jump to module, or query D1 Vault..." autocomplete="off" />
         <kbd style="font-family:var(--font-mono);font-size:10px;padding:2px 6px;border:1px solid var(--border-subtle);border-radius:4px;">ESC</kbd>
       </div>
       <div id="global-cmd-list" class="cmd-list"></div>
@@ -588,16 +562,16 @@ function openGlobalPalette() {
 }
 
 export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
-  // Prevent Dark Reader extension from re-inverting our native dark UI or breaking inline SVGs
   if (!document.querySelector('meta[name="darkreader-lock"]')) {
     const meta = document.createElement('meta');
     meta.name = 'darkreader-lock';
     document.head.appendChild(meta);
   }
 
-  const settings = getSettings();
-  document.documentElement.setAttribute('data-theme', settings.theme || 'dark');
+  // Apply persisted Theme Preset + Customizer styles immediately
+  initThemeEngine();
 
+  const settings = getSettings();
   const mount = document.getElementById('page-content');
   const pageNodes = mount ? Array.from(mount.childNodes) : [];
 
@@ -619,8 +593,8 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
       <div class="sidebar-brand">
         <a class="brand-link" href="./index.html">
           <svg ${SVG_NS} class="brand-logo" width="28" height="28" viewBox="0 0 32 32" fill="none">
-            <path d="M16 2L28 9V23L16 30L4 23V9L16 2Z" stroke="#6366F1" stroke-width="2.2"/>
-            <circle cx="16" cy="16" r="5.5" stroke="#38BDF8" stroke-width="1.8"/>
+            <path d="M16 2L28 9V23L16 30L4 23V9L16 2Z" stroke="var(--brand)" stroke-width="2.2"/>
+            <circle cx="16" cy="16" r="5.5" stroke="var(--cyan)" stroke-width="1.8"/>
             <circle cx="16" cy="16" r="2.2" fill="#EF4444"/>
           </svg>
           <div class="brand-meta">
@@ -635,11 +609,11 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
       <nav class="sidebar-nav">${sidebarHtml}</nav>
       <div class="sidebar-footer">
         <div class="sidebar-foot-meta">
-          <div>MULTI-DOMAIN ENGINE</div>
-          <div>NLP · 171K GEO · KEV</div>
+          <div>WORKER v5.1 AI FUSION</div>
+          <div>VECTOR · SANCTIONS · PORTS</div>
         </div>
-        <button id="btn-theme-toggle" class="btn btn-ghost btn-icon" title="Toggle Dark / Light Theme">
-          <svg ${SVG_NS} width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+        <button id="btn-theme-studio" class="btn btn-ghost btn-icon" title="Open Live Theme &amp; Appearance Studio">
+          <svg ${SVG_NS} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
         </button>
       </div>
     </aside>
@@ -652,7 +626,7 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
 
         <button id="global-cmd-trigger" class="topbar-search">
           <svg ${SVG_NS} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <span>Fuzzy search intel, jump to module, or query D1 Vault...</span>
+          <span>Fuzzy search AI intel, jump to module, or query D1 Vault...</span>
           <kbd>Ctrl K</kbd>
         </button>
 
@@ -661,11 +635,12 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
             <span><strong>UTC</strong><span id="ent-clk-utc">--:--</span></span>
             <span class="clock-ist"><strong>IST</strong><span id="ent-clk-ist">--:--</span></span>
           </div>
+          <div id="global-theme-picker"></div>
           <div id="global-sync-pill" class="sync-pill busy">
             <span class="sync-dot"></span>
-            <span id="global-sync-text">ANALYZING</span>
+            <span id="global-sync-text">SYNCING AI</span>
           </div>
-          <button id="global-sync-btn" class="btn btn-sm" title="Download Fresh Cloudflare Data, Run Local NLP & Precision Geocode">
+          <button id="global-sync-btn" class="btn btn-sm" title="Sync Fresh AI-Analyzed Intel from Cloudflare Worker">
             <svg ${SVG_NS} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
             <span>Sync</span>
           </button>
@@ -690,17 +665,15 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
   const stage = document.getElementById('ent-stage');
   pageNodes.forEach((n) => stage.appendChild(n));
 
+  // Mount Topbar Quick Theme Dropdown + Sidebar Bottom Palette Button
+  mountThemeQuickPicker(document.getElementById('global-theme-picker'));
+  document.getElementById('btn-theme-studio')?.addEventListener('click', openThemeCustomizerDrawer);
+
   document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
     const sb = document.getElementById('ent-sidebar');
     const collapsed = sb.classList.toggle('collapsed');
     saveSettings({ sidebarCollapsed: collapsed });
     window.dispatchEvent(new Event('resize'));
-  });
-
-  document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
-    const next = getSettings().theme === 'dark' ? 'light' : 'dark';
-    saveSettings({ theme: next });
-    document.documentElement.setAttribute('data-theme', next);
   });
 
   document.getElementById('global-sync-btn')?.addEventListener('click', () => syncCloudflareNow());

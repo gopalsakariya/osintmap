@@ -10,33 +10,38 @@ permissions:
   contents: write
 
 jobs:
-  sync-data:
+  update-datasets:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Refresh CISA KEV, AirBaseDB & ArmyBaseDB local snapshots
+      - name: Refresh CISA KEV & Curated Military Base Fallbacks
         run: |
           python3 - <<'EOF'
-          import urllib.request, csv, io, re, json
+          import csv, io, json, os, re, urllib.request
+
+          os.makedirs('data', exist_ok=True)
+
+          def fetch_text(url, timeout=25):
+              req = urllib.request.Request(url, headers={'User-Agent': 'Yuddhniti-Dataset-Sync/5.1'})
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  return r.read().decode('utf-8', errors='replace')
 
           def parse_coords(s):
               if not s:
                   return None
               nums = re.findall(r'-?\d+(?:\.\d+)?', s)
               dirs = re.findall(r'[NSEW]', s, re.I)
-              if len(dirs) >= 2:
+              if len(nums) >= 2 and len(dirs) >= 2:
                   if len(nums) >= 6:
-                      lat = abs(float(nums[0])) + float(nums[1])/60 + float(nums[2])/3600
-                      lng = abs(float(nums[3])) + float(nums[4])/60 + float(nums[5])/3600
+                      lat = abs(float(nums[0])) + float(nums[1]) / 60 + float(nums[2]) / 3600
+                      lng = abs(float(nums[3])) + float(nums[4]) / 60 + float(nums[5]) / 3600
                   elif len(nums) >= 4:
-                      lat = abs(float(nums[0])) + float(nums[1])/60
-                      lng = abs(float(nums[2])) + float(nums[3])/60
-                  elif len(nums) >= 2:
-                      lat, lng = abs(float(nums[0])), abs(float(nums[1]))
+                      lat = abs(float(nums[0])) + float(nums[1]) / 60
+                      lng = abs(float(nums[2])) + float(nums[3]) / 60
                   else:
-                      return None
+                      lat, lng = abs(float(nums[0])), abs(float(nums[1]))
                   if dirs[0].upper() == 'S': lat *= -1
                   if dirs[1].upper() == 'W': lng *= -1
                   if abs(lat) <= 90 and abs(lng) <= 180:
@@ -47,87 +52,84 @@ jobs:
                       return [round(lng, 5), round(lat, 5)]
               return None
 
-          def fetch_text(url):
-              req = urllib.request.Request(url, headers={'User-Agent': 'Yuddhniti-Sync/1.0'})
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  return r.read().decode('utf-8', 'ignore')
-
-          # 1. CISA KEV Exploited Vulnerabilities
+          # 1. CISA KEV Catalog
           try:
               kev_raw = fetch_text('https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json')
               kev_obj = json.loads(kev_raw)
-              if kev_obj.get('vulnerabilities'):
+              if len(kev_obj.get('vulnerabilities', [])) > 100:
                   with open('data/cisa-kev.json', 'w', encoding='utf-8') as f:
-                      f.write(kev_raw)
-                  print('Updated cisa-kev.json:', len(kev_obj['vulnerabilities']), 'CVEs')
+                      json.dump(kev_obj, f, separators=(',', ':'))
+                  print(f"Updated data/cisa-kev.json ({len(kev_obj['vulnerabilities'])} CVEs)")
           except Exception as e:
-              print('Skipped CISA KEV:', e)
+              print("Skipped CISA KEV:", e)
 
-          # 2. Tactical Airbases (AirBaseDB)
+          # 2. Tactical Airbases Fallback (AirBaseDB Google Sheet)
           try:
               air_csv = fetch_text('https://docs.google.com/spreadsheets/d/e/2PACX-1vSGDHgHF6njpPsmVwKteXSVje1nPVh980bK6MnQgJ_aGDOi9vP_ag6JMgGBgKFrE74W1DjxgzI742rD/pub?gid=223259317&single=true&output=csv')
-              rows = list(csv.reader(io.StringIO(air_csv)))
               feats = []
-              for c in rows[1:]:
-                  if len(c) < 4: continue
-                  pt = parse_coords(c[3])
-                  if not pt: continue
+              for i, row in enumerate(csv.reader(io.StringIO(air_csv))):
+                  if i == 0 or len(row) < 4:
+                      continue
+                  coords = parse_coords(row[3])
+                  if not coords:
+                      continue
                   feats.append({
                       'type': 'Feature',
                       'properties': {
-                          'country': c[0].strip(),
-                          'name': c[1].strip(),
-                          'type': c[2].strip(),
-                          'coords': c[3].strip(),
-                          'isCivil': 'civil' in c[2].lower()
+                          'country': row[0].strip(),
+                          'name': row[1].strip(),
+                          'type': row[2].strip(),
+                          'coords': row[3].strip(),
+                          'isCivil': 'civil' in row[2].lower()
                       },
-                      'geometry': {'type': 'Point', 'coordinates': pt}
+                      'geometry': {'type': 'Point', 'coordinates': coords}
                   })
-              if feats:
+              if len(feats) > 50:
                   with open('data/tactical-airbases.geojson', 'w', encoding='utf-8') as f:
                       json.dump({'type': 'FeatureCollection', 'features': feats}, f, separators=(',', ':'))
-                  print('Updated tactical-airbases.geojson:', len(feats), 'bases')
+                  print(f"Updated data/tactical-airbases.geojson ({len(feats)} bases)")
           except Exception as e:
-              print('Skipped AirBaseDB:', e)
+              print("Skipped Tactical Airbases:", e)
 
-          # 3. Army & Ground Commands (ArmyBaseDB)
+          # 3. Army Commands Fallback (ArmyBaseDB Google Sheet)
           try:
               army_csv = fetch_text('https://docs.google.com/spreadsheets/d/e/2PACX-1vSGDHgHF6njpPsmVwKteXSVje1nPVh980bK6MnQgJ_aGDOi9vP_ag6JMgGBgKFrE74W1DjxgzI742rD/pub?gid=1395980463&single=true&output=csv')
-              rows = list(csv.reader(io.StringIO(army_csv)))
               feats = []
-              for c in rows[1:]:
-                  if len(c) < 4: continue
-                  pt = parse_coords(c[1])
-                  if not pt: continue
-                  det = c[3].strip()
+              for i, row in enumerate(csv.reader(io.StringIO(army_csv))):
+                  if i == 0 or len(row) < 4:
+                      continue
+                  coords = parse_coords(row[1])
+                  if not coords:
+                      continue
+                  det = row[3].strip()
                   feats.append({
                       'type': 'Feature',
                       'properties': {
-                          'name': c[0].strip(),
-                          'coords': c[1].strip(),
-                          'operator': c[2].strip(),
+                          'name': row[0].strip(),
+                          'coords': row[1].strip(),
+                          'operator': row[2].strip(),
                           'detachment': det,
-                          'details': c[4].strip() if len(c) > 4 else '',
+                          'details': row[4].strip() if len(row) > 4 else '',
                           'hasForeign': bool(det) and det.lower() not in ('none', 'n/a', '-')
                       },
-                      'geometry': {'type': 'Point', 'coordinates': pt}
+                      'geometry': {'type': 'Point', 'coordinates': coords}
                   })
-              if feats:
+              if len(feats) > 20:
                   with open('data/army-bases.geojson', 'w', encoding='utf-8') as f:
                       json.dump({'type': 'FeatureCollection', 'features': feats}, f, separators=(',', ':'))
-                  print('Updated army-bases.geojson:', len(feats), 'commands')
+                  print(f"Updated data/army-bases.geojson ({len(feats)} bases)")
           except Exception as e:
-              print('Skipped ArmyBaseDB:', e)
+              print("Skipped Army Bases:", e)
           EOF
 
-      - name: Commit & push only if datasets changed
+      - name: Commit updated datasets if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/cisa-kev.json data/tactical-airbases.geojson data/army-bases.geojson
           if ! git diff --cached --quiet; then
-            git commit -m "chore(data): auto-sync CISA KEV, AirBaseDB & ArmyBaseDB"
+            git commit -m "chore(data): daily OSINT dataset sync"
             git push
           else
-            echo "No dataset changes detected."
+            echo "No dataset changes to commit."
           fi
