@@ -1,6 +1,6 @@
 /* ==========================================================================
-   YUDDHNITI ENTERPRISE — SHARED CORE ENGINE (v3.3 — THEME STUDIO INTEGRATED)
-   Cloudflare 5-Min Sync · Worker v5.1 AI · 13 Themes + Live UI Customizer
+   YUDDHNITI ENTERPRISE — SHARED CORE ENGINE (v3.4 — NATIVE ANDROID SHELL)
+   Cloudflare 5-Min Sync · Worker v5.1 AI · 19 Themes · Native Android PWA
    ========================================================================== */
 
 import {
@@ -23,6 +23,10 @@ import {
   mountThemeQuickPicker,
   openThemeCustomizerDrawer
 } from './themeEngine.js';
+import {
+  initMobileNativeShell,
+  syncMobileIndicators
+} from './mobileShell.js';
 
 const bus = new EventTarget();
 const SVG_NS = 'xmlns="http://www.w3.org/2000/svg"';
@@ -456,21 +460,27 @@ export function updateTopbarSyncUI() {
     syncBtn.disabled = store.isBusy;
     syncBtn.querySelector('svg')?.classList.toggle('spin', store.isBusy);
   }
-  if (!pill || !txt) return;
-
-  if (store.syncStatus === 'syncing') {
-    pill.className = 'sync-pill busy';
-    txt.textContent = 'SYNCING AI...';
-  } else if (store.syncStatus === 'err') {
-    pill.className = 'sync-pill err';
-    txt.textContent = 'OFFLINE';
-  } else if (store.syncStatus === 'cached') {
-    pill.className = 'sync-pill busy';
-    txt.textContent = 'LOCAL CACHE';
-  } else {
-    pill.className = 'sync-pill ok';
-    txt.textContent = getSettings().autoSync ? `AI LIVE · ${formatMMSS(store.secondsLeft)}` : 'AI READY';
+  if (pill && txt) {
+    if (store.syncStatus === 'syncing') {
+      pill.className = 'sync-pill busy';
+      txt.textContent = 'SYNCING AI...';
+    } else if (store.syncStatus === 'err') {
+      pill.className = 'sync-pill err';
+      txt.textContent = 'OFFLINE';
+    } else if (store.syncStatus === 'cached') {
+      pill.className = 'sync-pill busy';
+      txt.textContent = 'LOCAL CACHE';
+    } else {
+      pill.className = 'sync-pill ok';
+      txt.textContent = getSettings().autoSync ? `AI LIVE · ${formatMMSS(store.secondsLeft)}` : 'AI READY';
+    }
   }
+
+  syncMobileIndicators({
+    syncStatus: store.syncStatus,
+    isBusy: store.isBusy,
+    unreadAlerts: getAlerts().filter((x) => !x.read).length
+  });
 }
 
 export function updateSidebarBadges() {
@@ -485,6 +495,12 @@ export function updateSidebarBadges() {
     a.textContent = unread ? String(unread) : '';
     a.classList.toggle('hidden', unread === 0);
   }
+
+  syncMobileIndicators({
+    syncStatus: store.syncStatus,
+    isBusy: store.isBusy,
+    unreadAlerts: unread
+  });
 }
 
 function openGlobalPalette() {
@@ -568,7 +584,6 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
     document.head.appendChild(meta);
   }
 
-  // Apply persisted Theme Preset + Customizer styles immediately
   initThemeEngine();
 
   const settings = getSettings();
@@ -650,13 +665,7 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
       <main id="ent-stage" class="ent-content ${fullBleed ? 'no-scroll' : ''}"></main>
     </div>
 
-    <nav class="ent-mobbar">
-      <a class="mob-link ${pageId === 'dashboard' ? 'active' : ''}" href="./index.html"><svg ${SVG_NS} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span>Home</span></a>
-      <a class="mob-link ${pageId === 'map' ? 'active' : ''}" href="./map.html"><svg ${SVG_NS} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/></svg><span>Map</span></a>
-      <a class="mob-link ${pageId === 'feed' ? 'active' : ''}" href="./feed.html"><svg ${SVG_NS} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/></svg><span>Feed</span></a>
-      <a class="mob-link ${pageId === 'cases' ? 'active' : ''}" href="./cases.html"><svg ${SVG_NS} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>Cases</span></a>
-      <a class="mob-link ${pageId === 'tools' ? 'active' : ''}" href="./tools.html"><svg ${SVG_NS} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"/></svg><span>Tools</span></a>
-    </nav>
+    <nav class="ent-mobbar"></nav>
   `;
 
   document.body.innerHTML = '';
@@ -665,9 +674,16 @@ export async function bootEnterprisePage({ pageId, title, fullBleed = false }) {
   const stage = document.getElementById('ent-stage');
   pageNodes.forEach((n) => stage.appendChild(n));
 
-  // Mount Topbar Quick Theme Dropdown + Sidebar Bottom Palette Button
+  // Mount Desktop Theme Picker + Native Android Mobile Shell
   mountThemeQuickPicker(document.getElementById('global-theme-picker'));
   document.getElementById('btn-theme-studio')?.addEventListener('click', openThemeCustomizerDrawer);
+
+  initMobileNativeShell({
+    pageId,
+    onSearch: openGlobalPalette,
+    onSync: () => syncCloudflareNow(),
+    onOpenTheme: openThemeCustomizerDrawer
+  });
 
   document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
     const sb = document.getElementById('ent-sidebar');

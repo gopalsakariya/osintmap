@@ -1,19 +1,64 @@
 {
-  "name": "Yuddhniti Enterprise OSINT Suite",
+  "id": "./index.html",
+  "name": "Yuddhniti Enterprise OSINT",
   "short_name": "Yuddhniti",
-  "description": "Enterprise Threat Intelligence, GEOINT Operations, Case Management & OSINT Forensics Platform",
+  "description": "Multi-Domain AI OSINT, GEOINT Operations, Entity Ontology & Forensics Platform",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#070A0F",
   "theme_color": "#070A0F",
-  "orientation": "any",
+  "categories": ["news", "productivity", "utilities"],
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%23070A0F'/%3E%3Cpath d='M96 28L154 62V130L96 164L38 130V62L96 28Z' fill='none' stroke='%234F46E5' stroke-width='10'/%3E%3Ccircle cx='96' cy='96' r='26' fill='none' stroke='%2338BDF8' stroke-width='7'/%3E%3Ccircle cx='96' cy='96' r='9' fill='%23EF4444'/%3E%3C/svg%3E",
+      "src": "./assets/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "GEOINT Map",
+      "short_name": "Map",
+      "description": "Open Multi-Domain Tactical GEOINT Map",
+      "url": "./map.html",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Intel Triage Desk",
+      "short_name": "Feed",
+      "description": "Review AI-Verified Intelligence Stream",
+      "url": "./feed.html",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "OSINT Workbench",
+      "short_name": "Tools",
+      "description": "Open Shodan, Radar, Sanctions & IMINT Lab",
+      "url": "./tools.html",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Situation Room Wall",
+      "short_name": "Wall",
+      "description": "Launch Fullscreen 3D Hotspot Wall Monitor",
+      "url": "./wall.html",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }
