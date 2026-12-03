@@ -5,7 +5,7 @@
    - Never caches live Cloudflare Worker / external OSINT API traffic
    ========================================================================== */
 
-const CACHE_NAME = 'yuddhniti-ent-v5.2-android';
+const CACHE_NAME = 'yuddhniti-ent-v5.3-android';
 
 const CORE_ASSETS = [
   './',
