@@ -61,6 +61,9 @@ let filtered = [];
 let selectedId = null;
 let pendingFocusId = new URLSearchParams(location.search).get('focus');
 
+// Mobile Multi-News Point Sheet State
+let activeMobPointItems = [];
+
 // Filter & Spatial State
 let searchQ = '';
 let quickMode = 'all';
@@ -124,6 +127,10 @@ const DEFAULT_LAYERS = {
   radar: false,
   terminator: false
 };
+
+function isMobileViewport() {
+  return window.innerWidth <= 860;
+}
 
 function loadMapPrefs() {
   try {
@@ -242,7 +249,7 @@ function buildBasemapStyle(key) {
 }
 
 // =========================================================================
-// GPU CANVAS TACTICAL SYMBOLS (AirBaseDB, ArmyBaseDB, Military Aircraft)
+// GPU CANVAS TACTICAL SYMBOLS
 // =========================================================================
 function createCanvasIcon(drawFn, size = 40) {
   const canvas = document.createElement('canvas');
@@ -332,7 +339,7 @@ function registerTacticalIcons() {
 }
 
 // =========================================================================
-// TACTICAL RANGE RINGS, COORDS & DRAWER CONTROLS
+// TACTICAL RANGE RINGS, COORDS & SHEET CONTROLS
 // =========================================================================
 function plotRangeRings(lat, lng, label) {
   ringsGeoJSON = buildRangeRingsGeoJSON(lat, lng, label);
@@ -367,6 +374,74 @@ function clearPopup() {
   activePopupCoordKey = null;
 }
 
+function closeMobilePointSheet({ clearItems = false } = {}) {
+  document.getElementById('mob-point-sheet')?.classList.add('hidden');
+  if (clearItems) activeMobPointItems = [];
+}
+
+function updateDossierBackButton() {
+  const backBtn = document.getElementById('btn-dos-back');
+  if (!backBtn) return;
+  const show = isMobileViewport() && activeMobPointItems.length > 1;
+  backBtn.classList.toggle('hidden', !show);
+  if (show) backBtn.innerHTML = `&larr; List (${activeMobPointItems.length})`;
+}
+
+function openMobilePointSheet(items, highlightId = null) {
+  const sheet = document.getElementById('mob-point-sheet');
+  const titleEl = document.getElementById('mob-point-title');
+  const subEl = document.getElementById('mob-point-sub');
+  const listEl = document.getElementById('mob-point-list');
+  if (!sheet || !listEl || !items.length) return;
+
+  activeMobPointItems = items;
+  clearPopup();
+  document.getElementById('geo-dossier')?.classList.add('hidden');
+  document.getElementById('geo-feed')?.classList.remove('mob-open');
+
+  const lead = items[0];
+  if (titleEl) titleEl.textContent = `${lead.loc.n} · ${items.length} REPORTS`;
+  if (subEl) subEl.textContent = `Tap any report to open full Intel Dossier`;
+
+  listEl.innerHTML = '';
+  let highlightedCard = null;
+
+  items.forEach((it, idx) => {
+    const score = it.threat_analysis?.score ?? 30;
+    const tm = threatMeta(score);
+    const isHit = highlightId && it.id === highlightId;
+    const sevCls = score >= 75 ? 'crit' : score >= 60 ? 'high' : '';
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `mob-point-card ${sevCls} ${isHit ? 'active-highlight' : ''}`;
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+        <span class="mono" style="font-size:10px;font-weight:800;color:${tm.color};">#${idx + 1} · ${tm.level} ${score}</span>
+        <div style="display:flex;gap:5px;align-items:center;">
+          ${isHit ? '<span class="tag tag-brand" style="font-size:9px;padding:1px 6px;">VIEWED</span>' : ''}
+          <span class="tag tag-neutral" style="font-size:9.5px;padding:1px 6px;">${escapeHTML(it.catLabel)}</span>
+        </div>
+      </div>
+      <div style="font-size:13.5px;font-weight:700;line-height:1.35;color:var(--text-primary);margin-bottom:5px;">${escapeHTML(it.title)}</div>
+      <div class="mono muted" style="font-size:10.5px;">${escapeHTML(it.source)} · ${escapeHTML(it.displayDate)}</div>
+    `;
+    card.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeMobilePointSheet({ clearItems: false });
+      focusIntel(it.id, { openPopup: false, fly: false, keepBackToList: true });
+    });
+    if (isHit) highlightedCard = card;
+    listEl.appendChild(card);
+  });
+
+  sheet.classList.remove('hidden');
+  if (highlightedCard) {
+    requestAnimationFrame(() => highlightedCard.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+  } else {
+    listEl.scrollTop = 0;
+  }
+}
+
 function closeDossier({ alsoClosePointPopup = false } = {}) {
   const drawer = document.getElementById('geo-dossier');
   const wasOpen = drawer && !drawer.classList.contains('hidden');
@@ -375,11 +450,14 @@ function closeDossier({ alsoClosePointPopup = false } = {}) {
     selectedId = null;
     renderMapFeed();
   }
-  if (alsoClosePointPopup) clearPopup();
+  if (alsoClosePointPopup) {
+    clearPopup();
+    closeMobilePointSheet({ clearItems: true });
+  }
 }
 
 // =========================================================================
-// MULTI-NEWS POINT POPUP (AUTO-SCROLL + HIGHLIGHT + SYNCED WITH DOSSIER)
+// DESKTOP MULTI-NEWS POINT POPUP (AUTO-SCROLL + HIGHLIGHT + SYNCED)
 // =========================================================================
 function openPointListPopup(items, activeId) {
   if (!map || !items.length) return;
@@ -425,7 +503,6 @@ function openPointListPopup(items, activeId) {
     listEl.appendChild(row);
   });
 
-  // Prevent clicks inside the popup from bubbling to map canvas and closing dossier
   box.addEventListener('click', (ev) => ev.stopPropagation());
 
   activePopupCoordKey = coordKey;
@@ -737,7 +814,6 @@ function addOrUpdateRadarLayer() {
 function registerLayers() {
   const L = prefs.layers;
   registerTacticalIcons();
-
   addOrUpdateGibsLayer();
 
   map.addSource('choro-src', { type: 'geojson', data: L.choropleth ? buildChoroplethGeoJSON() : EMPTY_FC });
@@ -861,14 +937,8 @@ function registerLayers() {
   map.addLayer({ id: 'sat-pts', type: 'circle', source: 'sat-src', layout: { visibility: vis(L.satellites) }, paint: { 'circle-radius': 5.5, 'circle-color': '#C084FC', 'circle-stroke-width': 1.8, 'circle-stroke-color': '#FFFFFF' } });
 
   map.addSource('rings-src', { type: 'geojson', data: ringsGeoJSON });
-  map.addLayer({
-    id: 'rings-fill', type: 'fill', source: 'rings-src', filter: ['==', '$type', 'Polygon'],
-    paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.06 }
-  });
-  map.addLayer({
-    id: 'rings-line', type: 'line', source: 'rings-src', filter: ['==', '$type', 'Polygon'],
-    paint: { 'line-color': ['get', 'color'], 'line-width': 1.8, 'line-dasharray': [4, 2] }
-  });
+  map.addLayer({ id: 'rings-fill', type: 'fill', source: 'rings-src', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.06 } });
+  map.addLayer({ id: 'rings-line', type: 'line', source: 'rings-src', filter: ['==', '$type', 'Polygon'], paint: { 'line-color': ['get', 'color'], 'line-width': 1.8, 'line-dasharray': [4, 2] } });
   try {
     map.addLayer({
       id: 'rings-labels', type: 'symbol', source: 'rings-src', filter: ['==', ['get', 'isLabel'], true],
@@ -905,9 +975,7 @@ function registerLayers() {
     cluster: true,
     clusterMaxZoom: 11,
     clusterRadius: 42,
-    clusterProperties: {
-      totalEvents: ['+', ['get', 'count']]
-    }
+    clusterProperties: { totalEvents: ['+', ['get', 'count']] }
   });
 
   map.addLayer({
@@ -1083,7 +1151,6 @@ function renderMapFeed({ scrollToSelected = false } = {}) {
     return;
   }
 
-  // Ensure the selected item is always rendered even if it sits beyond index 120
   const selIdx = selectedId ? filtered.findIndex((n) => n.id === selectedId) : -1;
   const renderLimit = Math.max(120, selIdx >= 0 ? selIdx + 10 : 120);
 
@@ -1108,7 +1175,7 @@ function renderMapFeed({ scrollToSelected = false } = {}) {
         <span class="tag tag-brand">${escapeHTML(n.loc.n)}</span>
       </div>
     `;
-    card.addEventListener('click', () => focusIntel(n.id, { openPopup: true, fly: true }));
+    card.addEventListener('click', () => focusIntel(n.id, { openPopup: !isMobileViewport(), fly: true }));
     if (isSel) selectedCard = card;
     frag.appendChild(card);
   });
@@ -1123,11 +1190,10 @@ function renderMapFeed({ scrollToSelected = false } = {}) {
   }
 }
 
-function focusIntel(id, { openPopup = true, fly = true } = {}) {
+function focusIntel(id, { openPopup = true, fly = true, keepBackToList = false } = {}) {
   const item = store.intel.find((n) => n.id === id);
   if (!item) return;
 
-  // If the item is currently hidden by filters (e.g. opened from ?focus=id), reset filters so it appears
   if (!filtered.some((n) => n.id === id)) {
     searchQ = '';
     quickMode = 'all';
@@ -1142,27 +1208,33 @@ function focusIntel(id, { openPopup = true, fly = true } = {}) {
   }
 
   selectedId = id;
-  if (window.innerWidth <= 860) document.getElementById('geo-feed')?.classList.remove('mob-open');
-
-  // 1. Open Right Intel Dossier (and restore any saved persistent AI results)
-  openDossier(item);
-
-  // 2. Highlight & auto-scroll the item in the left GEOINT Stream list
-  renderMapFeed({ scrollToSelected: true });
-
-  // 3. Open the Map Point News List Popup (if multiple news share this point) + highlight & scroll to this item
+  const mobile = isMobileViewport();
   const coLocated = getCoLocatedItems(item);
-  if (openPopup && coLocated.length > 1) {
-    openPointListPopup(coLocated, id);
-  } else {
+
+  if (mobile) {
+    document.getElementById('geo-feed')?.classList.remove('mob-open');
+    closeMobilePointSheet({ clearItems: false });
     clearPopup();
+    // Keep "← List (N)" button available whenever 2+ reports share this location
+    activeMobPointItems = coLocated.length > 1 ? coLocated : (keepBackToList ? activeMobPointItems : []);
   }
 
-  // 4. Center camera with right padding so the 465px Intel Dossier never covers the pin or its list popup
+  openDossier(item);
+  updateDossierBackButton();
+  renderMapFeed({ scrollToSelected: true });
+
+  if (!mobile) {
+    if (openPopup && coLocated.length > 1) {
+      openPointListPopup(coLocated, id);
+    } else {
+      clearPopup();
+    }
+  }
+
   if (fly && map) {
-    const pad = window.innerWidth > 860
+    const pad = !mobile
       ? { top: 60, bottom: 70, left: 30, right: 480 }
-      : { top: 40, bottom: 260, left: 20, right: 20 };
+      : { top: 55, bottom: 200, left: 16, right: 16 };
     map.flyTo({
       center: [item.loc.lng, item.loc.lat],
       zoom: Math.max(map.getZoom(), 7.5),
@@ -1177,7 +1249,7 @@ function tryPendingFocus() {
   if (store.intel.some((n) => n.id === pendingFocusId)) {
     const id = pendingFocusId;
     pendingFocusId = null;
-    focusIntel(id, { openPopup: true, fly: true });
+    focusIntel(id, { openPopup: !isMobileViewport(), fly: true });
   }
 }
 
@@ -1299,7 +1371,6 @@ function openDossier(item) {
     }
   });
 
-  // Persistent Dossier Tool State Manager
   const extraWrap = body.querySelector('#dos-extra-wrap');
   const extraTitle = body.querySelector('#dos-extra-title');
   const extraTime = body.querySelector('#dos-extra-time');
@@ -1341,9 +1412,7 @@ function openDossier(item) {
   };
 
   const runTool = async (toolKey, { force = false } = {}) => {
-    if (!force && showCachedTool(toolKey, { scroll: true })) {
-      return;
-    }
+    if (!force && showCachedTool(toolKey, { scroll: true })) return;
 
     activeToolKey = toolKey;
     extraWrap.classList.remove('hidden');
@@ -1391,7 +1460,6 @@ function openDossier(item) {
     }
   };
 
-  // Auto-restore saved AI analysis for this article across page reloads & browser restarts!
   const cachedArticle = getDossierCache(item.id);
   if (cachedArticle?.activeTool && cachedArticle.tools?.[cachedArticle.activeTool]) {
     showCachedTool(cachedArticle.activeTool, { scroll: false });
@@ -1416,7 +1484,10 @@ function openDossier(item) {
   });
 
   body.querySelector('#dos-pin')?.addEventListener('click', () => openPinToCaseModal(item));
-  body.querySelector('#dos-rings')?.addEventListener('click', () => plotRangeRings(item.loc.lat, item.loc.lng, item.loc.n));
+  body.querySelector('#dos-rings')?.addEventListener('click', () => {
+    if (isMobileViewport()) closeDossier({ alsoClosePointPopup: false });
+    plotRangeRings(item.loc.lat, item.loc.lng, item.loc.n);
+  });
   body.querySelector('#dos-copy')?.addEventListener('click', () => {
     navigator.clipboard?.writeText(`${coords.decimal} | MGRS ${coords.mgrs}`);
     toast('Decimal + MGRS coordinates copied', 'ok');
@@ -1516,6 +1587,7 @@ function checkGeofenceBreaches(items) {
 
 function showPopup(lngLat, title, html, accentColor = 'var(--brand)', onMount = null) {
   clearPopup();
+  closeMobilePointSheet({ clearItems: false });
   const wrapper = document.createElement('div');
   wrapper.innerHTML = `<div class="mono" style="font-size:11px;font-weight:800;color:${accentColor};margin-bottom:6px;letter-spacing:0.5px;">${escapeHTML(title)}</div><div style="font-size:12px;line-height:1.45;max-height:270px;overflow-y:auto;">${html}</div>`;
   wrapper.addEventListener('click', (ev) => ev.stopPropagation());
@@ -1525,8 +1597,10 @@ function showPopup(lngLat, title, html, accentColor = 'var(--brand)', onMount = 
 
 async function init() {
   await bootEnterprisePage({ pageId: 'map', title: 'GEOINT Operations Center', fullBleed: true });
-syncMapBasemapWithTheme(getThemeConfig());
-window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.detail));
+
+  syncMapBasemapWithTheme(getThemeConfig());
+  window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.detail));
+
   map = new maplibregl.Map({
     container: 'geo-map',
     style: buildBasemapStyle(prefs.basemap),
@@ -1576,7 +1650,7 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
     'sat-pts', 'flights-pts', 'mil-flights-pts', 'usgs-pts', 'eonet-pts'
   ];
 
-  // Global Map Click: Handle Drawing OR Auto-Close Open Dossier (and popup on empty map)
+  // Global Map Click: Handle Drawing OR Auto-Close Open Dossier / Mobile List Sheet
   map.on('click', (e) => {
     if (drawMode) {
       drawPts.push([e.lngLat.lng, e.lngLat.lat]);
@@ -1610,15 +1684,33 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
     } catch {}
   });
 
-  // Clicking an Intel Pin (Single OR Multi-News): Opens Point List Popup (if 2+) AND Full Intel Dossier + Highlights in Both Lists
+  // Pin Click Behavior:
+  // - Single news item: opens full Intel Dossier directly (mobile & desktop)
+  // - Multiple news items on MOBILE: opens full-width Point News List Bottom Sheet FIRST (tap an item -> opens full Dossier with "← List")
+  // - Multiple news items on DESKTOP: opens synchronized Point List Popup + Side Intel Dossier simultaneously
   const onIntelPointClick = (e) => {
     if (drawMode) return;
     const f = e.features?.[0];
     if (!f) return;
     const ids = JSON.parse(f.properties.ids || '[]');
     if (!ids.length) return;
+
+    if (ids.length === 1) {
+      activeMobPointItems = [];
+      focusIntel(ids[0], { openPopup: false, fly: false });
+      return;
+    }
+
+    const items = ids.map((id) => store.intel.find((n) => n.id === id)).filter(Boolean);
+    if (!items.length) return;
+
+    if (isMobileViewport()) {
+      openMobilePointSheet(items, selectedId);
+      return;
+    }
+
     const pickId = ids.includes(selectedId) ? selectedId : ids[0];
-    focusIntel(pickId, { openPopup: ids.length > 1, fly: false });
+    focusIntel(pickId, { openPopup: true, fly: false });
   };
   map.on('click', 'intel-points', onIntelPointClick);
   map.on('click', 'intel-point-count', onIntelPointClick);
@@ -1778,17 +1870,8 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
   gibsDateEl.value = prefs.gibsDate;
   gibsOpEl.value = String(Math.round(prefs.gibsOpacity * 100));
 
-  gibsModeEl.addEventListener('change', (e) => {
-    prefs.gibsMode = e.target.value;
-    savePrefs();
-    if (prefs.layers.gibs) addOrUpdateGibsLayer();
-  });
-  gibsDateEl.addEventListener('change', (e) => {
-    if (!e.target.value) return;
-    prefs.gibsDate = e.target.value;
-    savePrefs();
-    if (prefs.layers.gibs) addOrUpdateGibsLayer();
-  });
+  gibsModeEl.addEventListener('change', (e) => { prefs.gibsMode = e.target.value; savePrefs(); if (prefs.layers.gibs) addOrUpdateGibsLayer(); });
+  gibsDateEl.addEventListener('change', (e) => { if (!e.target.value) return; prefs.gibsDate = e.target.value; savePrefs(); if (prefs.layers.gibs) addOrUpdateGibsLayer(); });
   gibsOpEl.addEventListener('input', (e) => {
     prefs.gibsOpacity = Number(e.target.value) / 100;
     savePrefs();
@@ -1797,11 +1880,7 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
 
   const satSel = document.getElementById('sat-group-select');
   satSel.value = prefs.satGroup;
-  satSel.addEventListener('change', (e) => {
-    prefs.satGroup = e.target.value;
-    savePrefs();
-    if (prefs.layers.satellites) loadSatellitesForGroup(prefs.satGroup);
-  });
+  satSel.addEventListener('change', (e) => { prefs.satGroup = e.target.value; savePrefs(); if (prefs.layers.satellites) loadSatellitesForGroup(prefs.satGroup); });
 
   Object.keys(DEFAULT_LAYERS).forEach((k) => {
     const cb = document.getElementById(`lyr-${k}`);
@@ -1829,15 +1908,28 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
   const feedEl = document.getElementById('geo-feed');
   const expBtn = document.getElementById('btn-geo-expand');
   document.getElementById('btn-geo-collapse').addEventListener('click', () => {
-    if (window.innerWidth <= 860) feedEl.classList.remove('mob-open');
+    if (isMobileViewport()) feedEl.classList.remove('mob-open');
     else { feedEl.classList.add('collapsed'); expBtn.classList.remove('hidden'); setTimeout(() => map.resize(), 220); }
   });
   expBtn.addEventListener('click', () => {
-    if (window.innerWidth <= 860) feedEl.classList.add('mob-open');
-    else { feedEl.classList.remove('collapsed'); expBtn.classList.add('hidden'); setTimeout(() => map.resize(), 220); }
+    if (isMobileViewport()) {
+      closeMobilePointSheet({ clearItems: false });
+      closeDossier({ alsoClosePointPopup: false });
+      feedEl.classList.add('mob-open');
+    } else {
+      feedEl.classList.remove('collapsed'); expBtn.classList.add('hidden'); setTimeout(() => map.resize(), 220);
+    }
   });
-  if (window.innerWidth <= 860) expBtn.classList.remove('hidden');
+  if (isMobileViewport()) expBtn.classList.remove('hidden');
 
+  document.getElementById('btn-mob-point-close')?.addEventListener('click', () => closeMobilePointSheet({ clearItems: true }));
+  document.getElementById('btn-dos-back')?.addEventListener('click', () => {
+    if (activeMobPointItems.length > 1) {
+      const keepId = selectedId;
+      document.getElementById('geo-dossier')?.classList.add('hidden');
+      openMobilePointSheet(activeMobPointItems, keepId);
+    }
+  });
   document.getElementById('btn-dos-close').addEventListener('click', () => closeDossier({ alsoClosePointPopup: false }));
 
   document.getElementById('geo-search').addEventListener('input', (e) => { searchQ = e.target.value; applyMapFilters(); });
@@ -1893,7 +1985,10 @@ window.addEventListener('yn:theme-changed', (ev) => syncMapBasemapWithTheme(ev.d
   onData('intel:updated', refreshFromStore);
   refreshFromStore(store.intel);
 
-  window.addEventListener('resize', () => map?.resize());
+  window.addEventListener('resize', () => {
+    updateDossierBackButton();
+    map?.resize();
+  });
 }
 
 init();

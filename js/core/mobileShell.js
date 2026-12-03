@@ -1,10 +1,5 @@
 /* ==========================================================================
-   YUDDHNITI ENTERPRISE — NATIVE ANDROID SHELL & GESTURE ENGINE (v1.0)
-   - Auto-injects css/mobile-native.css & edge-to-edge viewport-fit=cover
-   - Material 3 5-Tab Bottom Navigation + "All Apps" Modal Bottom Sheet
-   - Clean Android Topbar Icon Actions (Search, Theme Studio, Live Sync)
-   - Swipe-Down Sheet Dismiss, Pull-to-Refresh, Android Back-Gesture Support
-   - Live Android Status-Bar theme-color Sync & Native PWA Install Prompt
+   YUDDHNITI ENTERPRISE — NATIVE ANDROID SHELL & GESTURE ENGINE (v1.1)
    ========================================================================== */
 
 import { getThemeConfig } from './themeEngine.js';
@@ -32,7 +27,6 @@ let sheetOpen = false;
 let backTrapArmed = false;
 let sheetClockTimer = null;
 
-// Capture Android Chrome "Add to Home Screen / Install App" event early
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstallPrompt = e;
@@ -45,9 +39,7 @@ window.addEventListener('appinstalled', () => {
 });
 
 function haptic(ms = 10) {
-  try {
-    if (navigator.vibrate) navigator.vibrate(ms);
-  } catch {}
+  try { if (navigator.vibrate) navigator.vibrate(ms); } catch {}
 }
 
 function isStandalonePWA() {
@@ -55,13 +47,10 @@ function isStandalonePWA() {
 }
 
 function ensureMobileAssets() {
-  // 1. Edge-to-edge viewport-fit=cover for Android gesture nav & display cutouts
   let vp = document.querySelector('meta[name="viewport"]');
   if (vp) {
     const c = vp.getAttribute('content') || '';
-    if (!c.includes('viewport-fit=cover')) {
-      vp.setAttribute('content', `${c}, viewport-fit=cover`);
-    }
+    if (!c.includes('viewport-fit=cover')) vp.setAttribute('content', `${c}, viewport-fit=cover`);
   } else {
     vp = document.createElement('meta');
     vp.name = 'viewport';
@@ -69,7 +58,6 @@ function ensureMobileAssets() {
     document.head.appendChild(vp);
   }
 
-  // 2. Auto-inject css/mobile-native.css once
   if (!document.getElementById('yn-mobile-native-css')) {
     const link = document.createElement('link');
     link.id = 'yn-mobile-native-css';
@@ -93,16 +81,9 @@ function syncAndroidStatusBarColor(cfg = getThemeConfig()) {
 function updateInstallButtonUI() {
   const btn = document.getElementById('yn-mob-install-btn');
   if (!btn) return;
-  if (deferredInstallPrompt && !isStandalonePWA()) {
-    btn.classList.remove('hidden');
-  } else {
-    btn.classList.add('hidden');
-  }
+  btn.classList.toggle('hidden', !(deferredInstallPrompt && !isStandalonePWA()));
 }
 
-// =========================================================================
-// 1. NATIVE ANDROID TOPBAR ICON ACTIONS (Search, Theme Studio, Live Sync)
-// =========================================================================
 function mountMobileTopbarActions({ onSearch, onSync, onOpenTheme }) {
   const right = document.querySelector('.topbar-right');
   if (!right || document.getElementById('yn-mob-topbar-actions')) return;
@@ -124,23 +105,11 @@ function mountMobileTopbarActions({ onSearch, onSync, onOpenTheme }) {
   `;
   right.appendChild(wrap);
 
-  wrap.querySelector('#yn-mob-btn-search')?.addEventListener('click', () => {
-    haptic(8);
-    onSearch?.();
-  });
-  wrap.querySelector('#yn-mob-btn-theme')?.addEventListener('click', () => {
-    haptic(8);
-    onOpenTheme?.();
-  });
-  wrap.querySelector('#yn-mob-btn-sync')?.addEventListener('click', () => {
-    haptic(12);
-    onSync?.();
-  });
+  wrap.querySelector('#yn-mob-btn-search')?.addEventListener('click', () => { haptic(8); onSearch?.(); });
+  wrap.querySelector('#yn-mob-btn-theme')?.addEventListener('click', () => { haptic(8); onOpenTheme?.(); });
+  wrap.querySelector('#yn-mob-btn-sync')?.addEventListener('click', () => { haptic(12); onSync?.(); });
 }
 
-// =========================================================================
-// 2. MATERIAL 3 EXPRESSIVE 5-TAB BOTTOM BAR + "ALL APPS" BOTTOM SHEET
-// =========================================================================
 function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
   const bar = document.querySelector('.ent-mobbar');
   if (!bar) return;
@@ -170,11 +139,8 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
     </button>
   `;
 
-  bar.querySelectorAll('a.mob-link').forEach((a) => {
-    a.addEventListener('click', () => haptic(8));
-  });
+  bar.querySelectorAll('a.mob-link').forEach((a) => a.addEventListener('click', () => haptic(8)));
 
-  // Build All-Apps Android Modal Bottom Sheet
   document.getElementById('yn-mob-sheet-backdrop')?.remove();
   const backdrop = document.createElement('div');
   backdrop.id = 'yn-mob-sheet-backdrop';
@@ -182,7 +148,6 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
   backdrop.innerHTML = `
     <div id="yn-mob-sheet" class="yn-mob-sheet" role="dialog" aria-label="All Modules">
       <div class="yn-sheet-handle"></div>
-
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
         <div>
           <div class="mono" style="font-size:10px;color:var(--brand);font-weight:800;letter-spacing:0.9px;">YUDDHNITI OSINT v5.1</div>
@@ -201,7 +166,7 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
               <svg ${SVG_NS} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${m.icon}</svg>
             </div>
             <span class="yn-sheet-tile-lbl">${m.label}</span>
-            ${m.badge ? '<span id="yn-sheet-alert-badge" class="mob-badge-dot hidden" style="top:8px;right:8px;"></span>' : ''}
+            ${m.badge ? '<span id="yn-sheet-alert-badge" class="mob-badge-dot hidden" style="top:6px;right:6px;"></span>' : ''}
           </a>
         `).join('')}
       </div>
@@ -236,20 +201,9 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
     else openSheet();
   });
 
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) closeSheet();
-  });
-
-  backdrop.querySelector('#yn-sheet-theme-btn')?.addEventListener('click', () => {
-    closeSheet();
-    onOpenTheme?.();
-  });
-
-  backdrop.querySelector('#yn-sheet-sync-btn')?.addEventListener('click', () => {
-    closeSheet();
-    onSync?.();
-  });
-
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeSheet(); });
+  backdrop.querySelector('#yn-sheet-theme-btn')?.addEventListener('click', () => { closeSheet(); onOpenTheme?.(); });
+  backdrop.querySelector('#yn-sheet-sync-btn')?.addEventListener('click', () => { closeSheet(); onSync?.(); });
   backdrop.querySelector('#yn-mob-install-btn')?.addEventListener('click', async () => {
     if (!deferredInstallPrompt) return;
     haptic(14);
@@ -260,10 +214,8 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
     closeSheet();
   });
 
-  // Swipe down on the All-Apps sheet to dismiss cleanly
   attachSwipeDownDismiss(backdrop.querySelector('#yn-mob-sheet'), closeSheet);
 
-  // Tick mini UTC/IST clocks inside the Apps sheet
   const tickSheetClocks = () => {
     const now = new Date();
     const u = document.getElementById('yn-sheet-utc');
@@ -279,9 +231,6 @@ function upgradeBottomBarAndSheet({ pageId, onOpenTheme, onSync }) {
   return { openSheet, closeSheet };
 }
 
-// =========================================================================
-// 3. SWIPE-DOWN DISMISS FOR ALL ANDROID BOTTOM SHEETS
-// =========================================================================
 function attachSwipeDownDismiss(sheetEl, onDismiss, handleEl = null) {
   if (!sheetEl || sheetEl.dataset.swipeBound === '1') return;
   sheetEl.dataset.swipeBound = '1';
@@ -289,12 +238,10 @@ function attachSwipeDownDismiss(sheetEl, onDismiss, handleEl = null) {
   let startY = 0;
   let currentY = 0;
   let dragging = false;
-
   const target = handleEl || sheetEl;
 
   target.addEventListener('touchstart', (e) => {
     if (window.innerWidth > 860 || e.touches.length !== 1) return;
-    // Only initiate swipe-down if scrolled to the top of the sheet
     if (!handleEl && sheetEl.scrollTop > 4) return;
     startY = e.touches[0].clientY;
     currentY = startY;
@@ -306,9 +253,7 @@ function attachSwipeDownDismiss(sheetEl, onDismiss, handleEl = null) {
     if (!dragging) return;
     currentY = e.touches[0].clientY;
     const dy = currentY - startY;
-    if (dy > 0) {
-      sheetEl.style.transform = `translateY(${Math.min(dy, 360)}px)`;
-    }
+    if (dy > 0) sheetEl.style.transform = `translateY(${Math.min(dy, 360)}px)`;
   }, { passive: true });
 
   const endDrag = () => {
@@ -317,7 +262,7 @@ function attachSwipeDownDismiss(sheetEl, onDismiss, handleEl = null) {
     const dy = currentY - startY;
     sheetEl.style.transition = '';
     sheetEl.style.transform = '';
-    if (dy > 85) {
+    if (dy > 80) {
       haptic(8);
       onDismiss?.();
     }
@@ -328,28 +273,41 @@ function attachSwipeDownDismiss(sheetEl, onDismiss, handleEl = null) {
 }
 
 function wirePageSheetsForSwipe() {
-  // Map Intel Dossier (drag from header)
+  const mobPoint = document.getElementById('mob-point-sheet');
+  const mobPointHead = mobPoint?.querySelector('.mob-point-head');
+  if (mobPoint && mobPointHead) {
+    attachSwipeDownDismiss(mobPoint, () => document.getElementById('btn-mob-point-close')?.click(), mobPointHead);
+  }
+
   const dossier = document.getElementById('geo-dossier');
   const dosTop = dossier?.querySelector('.dossier-top');
   if (dossier && dosTop) {
-    attachSwipeDownDismiss(dossier, () => {
-      document.getElementById('btn-dos-close')?.click();
-    }, dosTop);
+    attachSwipeDownDismiss(dossier, () => document.getElementById('btn-dos-close')?.click(), dosTop);
   }
 
-  // Map GEOINT Stream Sheet (drag from header)
   const geoFeed = document.getElementById('geo-feed');
   const feedHead = geoFeed?.querySelector('.geo-feed-head');
   if (geoFeed && feedHead) {
-    attachSwipeDownDismiss(geoFeed, () => {
-      geoFeed.classList.remove('mob-open');
-    }, feedHead);
+    attachSwipeDownDismiss(geoFeed, () => geoFeed.classList.remove('mob-open'), feedHead);
   }
+
+  // Auto-arm Android Back-gesture trap whenever a mobile overlay sheet opens
+  const watchIds = ['mob-point-sheet', 'geo-dossier', 'geo-layers-pop', 'geo-feed'];
+  const mo = new MutationObserver(() => {
+    if (window.innerWidth > 860) return;
+    const anyOpen = watchIds.some((id) => {
+      const el = document.getElementById(id);
+      if (!el) return false;
+      return id === 'geo-feed' ? el.classList.contains('mob-open') : !el.classList.contains('hidden');
+    });
+    if (anyOpen) armBackButtonTrap();
+  });
+  watchIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) mo.observe(el, { attributes: true, attributeFilter: ['class'] });
+  });
 }
 
-// =========================================================================
-// 4. NATIVE PULL-TO-REFRESH (Scrollable Pages Only — Never on Map/Graph)
-// =========================================================================
 function wirePullToRefresh(onSync) {
   const stage = document.getElementById('ent-stage');
   if (!stage || stage.classList.contains('no-scroll')) return;
@@ -414,9 +372,6 @@ function wirePullToRefresh(onSync) {
   stage.addEventListener('touchcancel', finishPull, { passive: true });
 }
 
-// =========================================================================
-// 5. ANDROID HARDWARE / GESTURE BACK BUTTON HANDLING
-// =========================================================================
 function armBackButtonTrap() {
   if (window.innerWidth > 860 || backTrapArmed) return;
   try {
@@ -430,38 +385,33 @@ function wireAndroidBackGesture(closeAppsSheet) {
     backTrapArmed = false;
     if (window.innerWidth > 860) return;
 
-    // 1. Close All-Apps Sheet
-    if (sheetOpen) {
-      closeAppsSheet();
-      return;
-    }
-    // 2. Close Theme Studio Drawer
+    if (sheetOpen) { closeAppsSheet(); return; }
     const studio = document.getElementById('yn-studio-backdrop');
-    if (studio) {
-      studio.remove();
-      return;
-    }
-    // 3. Close Command Palette or Pin-to-Case Modal
+    if (studio) { studio.remove(); return; }
     const modal = document.querySelector('.modal-overlay:not(.hidden)');
     if (modal) {
       if (modal.id === 'global-cmd-modal' || modal.id === 'pin-case-modal') modal.remove();
       else modal.classList.add('hidden');
       return;
     }
-    // 4. Close Map Layers Popover
     const layersPop = document.getElementById('geo-layers-pop');
     if (layersPop && !layersPop.classList.contains('hidden')) {
       layersPop.classList.add('hidden');
       document.getElementById('btn-geo-layers')?.classList.remove('active');
       return;
     }
-    // 5. Close Map Intel Dossier
     const dos = document.getElementById('geo-dossier');
     if (dos && !dos.classList.contains('hidden')) {
-      document.getElementById('btn-dos-close')?.click();
+      const backBtn = document.getElementById('btn-dos-back');
+      if (backBtn && !backBtn.classList.contains('hidden')) backBtn.click();
+      else document.getElementById('btn-dos-close')?.click();
       return;
     }
-    // 6. Close Map GEOINT Feed Sheet
+    const mobPoint = document.getElementById('mob-point-sheet');
+    if (mobPoint && !mobPoint.classList.contains('hidden')) {
+      document.getElementById('btn-mob-point-close')?.click();
+      return;
+    }
     const geoFeed = document.getElementById('geo-feed');
     if (geoFeed && geoFeed.classList.contains('mob-open')) {
       geoFeed.classList.remove('mob-open');
@@ -469,9 +419,6 @@ function wireAndroidBackGesture(closeAppsSheet) {
   });
 }
 
-// =========================================================================
-// PUBLIC API (Called from engine.js)
-// =========================================================================
 export function syncMobileIndicators({ syncStatus = 'ok', isBusy = false, unreadAlerts = 0 } = {}) {
   const dot = document.getElementById('yn-mob-sync-dot');
   const syncBtn = document.getElementById('yn-mob-btn-sync');

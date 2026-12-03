@@ -498,7 +498,15 @@ export function fetchNoaaSpaceWeather() {
         radioBlackout: { scale: Number(current?.R?.Scale || 0), text: current?.R?.Text || 'none' },
         solarRadiation: { scale: Number(current?.S?.Scale || 0), text: current?.S?.Text || 'none' },
         geomagnetic: { scale: Number(current?.G?.Scale || 0), text: current?.G?.Text || 'none' },
-        kpIndex: latestKp ? Number(latestKp[1]) : null
+       let kpIndex = null;
+    if (Array.isArray(kpArr) && kpArr.length) {
+      const last = kpArr[kpArr.length - 1];
+      const rawKp = Array.isArray(last)
+        ? last[1]
+        : (last?.Kp ?? last?.kp ?? last?.kp_index);
+      const parsed = Number.parseFloat(rawKp);
+      kpIndex = Number.isFinite(parsed) ? parsed : null;
+    }
       };
     } catch {
       return null;
